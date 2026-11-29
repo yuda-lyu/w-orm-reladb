@@ -1,13 +1,13 @@
 {
   "name": "w-orm-reladb",
-  "version": "1.1.67",
+  "version": "1.1.68",
   "main": "dist/w-orm-reladb.umd.js",
   "dependencies": {
     "json5": "^2.2.3",
     "sqlite3": "^6.0.1",
     "tedious": "^20.4.1",
-    "w-auto-sequelize": "^1.0.97",
-    "wsemi": "^1.9.86"
+    "w-auto-sequelize": "^1.0.98",
+    "wsemi": "^1.9.87"
   },
   "dependenciesTemp": {
     "@journeyapps/sqlcipher": "^5.3.1",
