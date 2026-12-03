@@ -48,7 +48,7 @@
 - `npm test` 約 1.5 分鐘(2026-10-16,含 api-dist 之建置;474 案),mssql 由 `test/api-mssql.test.mjs` 自建自刪容器 `worm-test-mssql`(需 docker daemon 已啟動)。
 - 臨時方言實測:可用使用者機器上既有之映像起容器,條件為不拉新映像、埠 9060–9079、`--rm`、容器名以 `worm-audit` 開頭、用完即移除並記錄;不得動 `mssql-worm`、`postgresql-worm`(主控 2026-10-16 裁定)。腳本範本 `tmp/audit01/mssql-ct.mjs`(審計結案後隨 `./tmp/` 清除時,其作法即本條)。
 - 本機僅有 `sqlite3`、`tedious` 驅動;mysql/mariadb/postgres 無驅動無法實測(sequelize 建構即需驅動)。
-- 系列語意參照可用 w-orm-lmdb 之 `node_modules/mingo`(`createRequire('C:/opensrc/開源-JS-015-4-w-orm-lmdb/w-orm-lmdb/package.json')('mingo')`),只讀。
+- 系列語意參照可用 w-orm-lmdb 之 `node_modules/mingo`(`createRequire('<w-orm-lmdb 套件根>/package.json')('mingo')`),只讀。
 - 比對修前行為:以 `execFileSync('git', ['show', 'HEAD:src/WOrmReladb.mjs'])` 取原碼副本放 `./tmp/`,不用 stash/checkout。
 
 ## 審計02(2026-10-16,cvFind 欄位引用不變式與 dateNoTz;產物在 `tmp/audit02/`)
@@ -100,7 +100,7 @@
 - 測試判別力:SQL 字串比較不能鎖住「cvFind 必須轉 Date」(欄型可查得時 sequelize 自行序列化成相同 SQL,76/76 格相同)——直接走訪 cvFind 輸出斷言 Date;別名正向案之預期集合不可取自同一實作之另一入口(雙方同錯仍綠),須由 seed 數據獨立推得。
 - 工具:Edit 工具會把 `old_string`/`new_string` 內之 ` `/` ` 轉成字面字元(eslint `no-multi-str` 報錯),改以 `tmp/final/fix-ls.mjs` 腳本還原;`node -e` 內之 ` ` 亦被 harness 展開——含此類字元之檔案修改一律用 `.mjs` 腳本且以 `String.fromCharCode` 組字。
 
-## 第 33 項批 1(2026-10-19,條件白名單接線;產物證據在 `C:\opensrcOper\dnow\20261019163525\agent-out\run01-evidence\`)
+## 第 33 項批 1(2026-10-19,條件白名單接線;產物證據在 `主控任務夾 20261019163525 之 agent-out/run01-evidence/`)
 
 - SQLite 運算式樹深度上限 1000 對 select 與 delAll **不對稱**:select 之欄位帶表別名(`` `t`.`c` ``,葉高 3)、delAll 不帶(葉高 2),平鋪 `a OR b OR …` 為左深樹,select 最多 998 項、delAll 最多 999 項;故 `cvOrmFind` 之 `maxList: 999` 並不足以保證 DB 不報錯(HEAD 之 999 項 `$or`:select 報錯、delAll 刪 1 列)。另有獨立之右深巢狀遞迴上限(約 830 層,`SQLITE_ERROR: Recursion limit`)。巢狀層數 × 清單長度會累加(32 層 × 每層 33 項平鋪即超限)。對策是對所有 `$and/$or` 清單與並列欄位之隱含 AND 遞迴二分為平衡樹(`cvGroup`,`nFlat = 4`),使全樹深度與層數 × log(項數) 成比例;探測腳本 `probe-depth.mjs`(證據夾)。外審二位(opus、sol)各自獨立找到「單層分組不夠」。
 - HEAD 對被拒收之 find 本來就**不送出 SQL**(`initSequelize()` 不 sync,`sequelize` 連線惰性),差別只在 HEAD 先載入 model 檔與建立 sequelize 實例才檢核。故「壞 find 不送 SQL」之測試對檢核順序無辨別力;能辨別順序者是 `cl` 指向不存在之 model 時的錯誤優先序(壞 find 回 `invalid find`、合法 find 回 `can not import model`)。初稿帳本曾寫成「HEAD 先 sync 送 CREATE TABLE」,為不實敘述(被自己之變異測試與兩位外審發現)——**寫「原行為」前先實跑 HEAD**。
@@ -109,7 +109,7 @@
 - HEAD 對共享參照指數展開(案例 H19,深度 25)會使行程 OOM 崩潰:HEAD 修前紅與「拿掉 `cvOrmFind`」之變異皆須略去 H19 才跑得完。
 - 外審提示詞給 sol 一律中性措辭(本次未被擋);審查副本需 `node_modules` 時以 PowerShell `New-Item -ItemType Junction`(Git Bash 的 `cmd //c mklink` 遇中文路徑失敗);beam-free 約 4 分鐘即交 0 條,且其「文件相符」「變異皆轉紅」之結論不實(未實跑變異),opus 約 48 分、sol 約 18 分各找出可證實之缺陷。
 
-## 第 66 項批 1f(2026-10-20,字串良構 R13;探測、變異、審查包腳本與輸出在 `C:/opensrcOper/dnow/20261020172106/agent-out/批1-reladb-evidence`;結案時 ./tmp 已清除)
+## 第 66 項批 1f(2026-10-20,字串良構 R13;探測、變異、審查包腳本與輸出在 `主控任務夾 20261020172106 之 agent-out/批1-reladb-evidence`;結案時 ./tmp 已清除)
 
 - **只在 `normPk` 加判定不夠**:建議書「`normPk` 字串分支回 `{kind:'invalid'}`」會讓 `autoGenPk:true` 時 `procPk` 把呼叫端所給之不合格 id 當成[未給主鍵]而以 UUID 取代(`isEffPk` 即 `normPk(...).kind !== 'invalid'`)。須先以 `chkWf` 逐筆檢出並整批 reject(save 為逐筆),`normPk` 之 invalid 只是 `selectByPk` 等的第二道防線。看到[沿用既有無效主鍵處置]時要想:既有處置在 `autoGenPk:true` 是補值,不是拒絕。
 - **`useStable` 的佇列延後複製**:`ee.insert` 等經 `pmQueue(1)`,其 `run` 內先 `await delay(1)` 才呼叫函數;原函數內之 `cloneDeep(data)` 因此在輪到時才發生,呼叫端於呼叫後立即改動原數據(重用同一陣列)會改變實際寫入值(HEAD 即如此,與良構無關,案例表 `toctou:*:mutate-after-call` 才發現)。修法是在註冊處以 `snap(fn)` 於呼叫當下同步複製(複製拋錯回 rejected promise),函數內不再複製。測 TOCTOU 要用 `useStable` true/false 兩種;`afterCall` 在 `wo[api](...)` 回傳後、await 前同步改動。
@@ -132,7 +132,7 @@
 - w-orm-mdb 實測(已發布 1.0.37,Jet 4.0,主機 Asia/Taipei;`tmp/mdbprobe/`):範圍外 `Date(±8.64e15)`、`+010000-01-01`、UTC 年 9999 末刻(本地已跨 10000 年)皆被 Jet 以 `Syntax error in date in query expression '#…#'` 拒收(fail-closed,訊息為資料庫層);但**年 1–99 被靜默改年**(`0001-06-15` 存成 `2015-01-06`、`0029`→`2029`、`0050`→`1950`、`0099`→`1999`;`0100` 起正確),屬 Jet 日期字面常值之兩位數年解讀。Jet 日期為數值,無字典序問題($lt/$gt 對成功寫入者依時間序)。npm 安裝時 sqlite3 的 install script 被擋(`allowScripts`),把 repo 已編好之 `node_modules/sqlite3/build` 複製過去即可;mdb 依 `path.resolve()`(cwd)找 `src/connMDB.exe` 或 `node_modules/w-orm-mdb/src/`,故探測要以 cwd = 安裝夾執行(`quiet-run --cwd`)。
 - 外審:`codex`(sol)於 22:05 左右回 `You've hit your usage limit`(約 22:41 恢復)→ 依規改派 Gemini 4 Argon(`gemini-4-argon-high`,`skipPermissions:true`,`addDirs:[repo]`);探測 27 秒通過。審查者有執行權限時,提示詞須禁 docker/`npm install`/git 改動,並在派工前後各存 repo 檔案 md5 比對(`tmp/review78/hash-before.json`)。
 
-## 第 94/87 項審計(2026-10-21,IR 採用之第二個 PoC 與浮動時間;產物在 `tmp/poc94/`,報告 `C:\opensrcOper\dnow\20261021080241\agent-out\run01-審計與方案.md`)
+## 第 94/87 項審計(2026-10-21,IR 採用之第二個 PoC 與浮動時間;產物在 `tmp/poc94/`,報告 `主控任務夾 20261021080241 之 agent-out/run01-審計與方案.md`)
 
 - **以 `lowerFind` 切換 `cvFind` 之結果集等價(兩方言 1940 + 9000 個 find 差異 0),但碼量不減(走訪與發射段 114 → 約 152 行)、CPU +40–120%**;故 IR 採用之價值只在系列契約對齊。結果集等價不等於 where/SQL 等價:同欄 `$in` 與比較之次序、單項展開、同型攤平、`$eq:true` 物件形狀皆變;唯一紅的既有測試是數 where 樹邏輯層數者。
 - **where 頂層恆 `Op.and` 是承重的隱含性質**:sequelize `_mergeFunction`(`model.js:626-648`)對 scope 與傳入 where 皆為 plain object 時 `Object.assign`,頂層同名鍵(單葉同欄、`Op.or`)被覆寫而越出 `defaultScope`;scope.where 為 `Sequelize.literal`/`Sequelize.where` 時(非 plain)scope 直接被丟掉(現行即如此,`chkScopeForDelAll` 不擋)。**單一結構修法**:Sequelize 實例 `define` 層級 `whereMergeStrategy:'and'`(5 種 scope × 4 種 find 零越界)。測 scope 要驗**實際被刪主鍵集合**,不只比筆數。
@@ -158,7 +158,7 @@
 - **外審派工事實(本輪)**:sol(`gpt-6.1-sol`/max/`workspace-write`,cwd = 其輸出夾,`work/` 放倉庫副本,Node 依祖先目錄解析 repo 之 node_modules,免 junction)約 31 分出 8 條且自帶還原雜湊、獨立 witness,額度未用盡;其強項是對測試做變異並以獨立 witness 證明存活變異確可觀測。minimax(opencode,`--variant xhigh --print-logs --log-level ERROR`,匿名)第 1 次 exit 0 但無任何發現:模型把工作夾絕對路徑拼錯(`w-orm-reldap`),觸發 `external_directory` 自動拒絕後整個工作階段中止、`findings.md` 只剩標題;**審查包須全部放進其 cwd(brief、diff、帳本、README、倉庫副本),提示詞要求一律用相對路徑、工具被拒時改相對路徑重試、每項完成即追加**;第 2 次同設定約 34 分完成 8 條,其中 F8 為誤讀(案例表該案 `id` 為字串 `'undefined'`)。兩者皆未偵測到的類別:`save` 行為變更由 minimax 提出(sol 的探測列為「未發現越界更新」),sol 的 F2(model 層級覆蓋)則 minimax 的變異恰證實(M9)。
 - 派工中途修改 repo 時,審查者讀的是派出當下之副本;其「存活變異」可能已被我之後補的測試殺死(minimax M10 即 define 層策略,我在其快照後才加策略斷言),收回後須以最新程式重跑其變異再核對,不可直接採信。
 
-## reladb-run01(2026-10-28,診斷輸出之單一出口 R17;Gitea issue #12 同型;產物 `tmp/reladb-run01/` 已清除,證據在 `C:\opensrcOper\dnow\20261028054319\agent-out\reladb-run01-evidence\`)
+## reladb-run01(2026-10-28,診斷輸出之單一出口 R17;Gitea issue #12 同型;產物 `tmp/reladb-run01/` 已清除,證據在 `主控任務夾 20261028054319 之 agent-out/reladb-run01-evidence/`)
 
 - **盤點站點要連「sequelize 之 `logging` 選項」一起看**:`opt.logging = (opt.logging === true)` 傳給 sequelize 後,sequelize 以 `console.log` 輸出 SQL 全文(另有 SEQUELIZE0002 deprecation 警告);實測(sqlite)`SELECT/DELETE` 之 where 值為**內嵌**(含主鍵與欄位值),`INSERT/UPDATE` 為 `$n` 綁定不含值(`logQueryParameters` 預設 false)。傳函數給 `logging` 時,sequelize 以 `(sql, 查詢選項)` 呼叫,**第二引數含綁定參數值,不可取用**;傳 `true` 且 `benchmark` 為真時另有行為。
 - **console 站點與錯誤文字之來源**:`emitChange`/`emitError` 之 catch 印的是**使用端訂閱函數拋的錯誤**(訊息常含資料);`initSequelize` 之 `console.log(r)` 印 model 檔載入錯誤(含絕對路徑)或驅動連線錯誤(含主機、登入名)。`genModelsByTabs.mjs` 之 TEXT 主鍵提示為不可達死碼(`o.type` 恆為 `DataTypes.xxx`)。
@@ -172,7 +172,7 @@
 - **外審派工事實**:terra(`gpt-6.1-terra`/`model_reasoning_effort="max"`/`workspace-write`,cwd = 審查包夾,`work/` 放倉庫副本、`base/` 放 HEAD 之兩檔、`out/` 放產出)約 15 分完成 20 條(審查者自評高 5、中 15;我核對後皆屬實或部分屬實,其中 F4 之百分比解碼半條為誤報〔本套件不解碼 `opt.url`〕、F17 為範圍外之 sequelize 固定警告,採納修正 16 條);先做讀寫探測(以 `rg` 讀中文檔第 1 行並寫檔)通過再正式派;其強項是以獨立探測腳本證實遮罩漏洞(PRAGMA 順序、鍵名、繼承屬性、`toStringTag` getter、未捕獲例外之 stderr)與 5 個存活變異。**提示詞以功能正確性措辭、明寫探測限在 `work/` 或自建夾具**,未遇內容審查。
 - **變異腳本之錨點**:CRLF 檔(`WOrmReladb.mjs`)之多行錨點須把 `\n` 換成 `\r\n`;相同縮排之重複行(`nDeleted: nDel,` 出現 2 次)要加前導換行區別;改過原碼後,舊錨點會「出現 0 次」被略過,**須檢查「未套用」數為 0**,否則以為全殺實為沒施加。
 
-## reladb-run02(2026-10-28,`throwUrlErr` 不回顯帳密 R17-6;證據在 `C:\opensrcOper\dnow\20261028054319\agent-out\reladb-run02-evidence\`)
+## reladb-run02(2026-10-28,`throwUrlErr` 不回顯帳密 R17-6;證據在 `主控任務夾 20261028054319 之 agent-out/reladb-run02-evidence/`)
 
 - **`opt.url` 的解析語意決定可回顯什麼**:`split(opt.url, '://')` 取第 0、1 段(第二個 `://` 之後被丟棄);`split(u, '@')` 取**第一個** `@` 前為帳密、第二段為 host(多個 `@` 時第二段被當 host);無 `@` 時整段(如 `host:1433`)被當成 `帳號:密碼`,host 為空。故例外回顯不能照「解析結果」挑欄位(無 `@` 時 host:port 其實是帳密),要用獨立的純函數 `maskUrl` 依字面結構遮罩:最後一個 `@` 之前一律 `***`。
 - **7 個呼叫點用「探測腳本」先確認每個測試 URL 真的落在宣告的呼叫點**(`tmp/reladb-run02/sites.mjs`,證據目錄 `sites-probe.mjs`):如 `mssql://host:1433` 落在 `invalid host`(不是 `invalid username or password`),`user:pass@host`(無 `://`)落在 `invalid dialect`(因 dialect 取整串),`://u:p@h` 落在 `no dialect`。測試表若憑直覺標呼叫點會標錯。
@@ -181,7 +181,7 @@
 - **未捕獲例外的 stderr 要用子行程實測**:`test/tools/urlerrWorker.mjs` 以 `execFile(process.execPath, …, { windowsHide: true })` 建構且不捕獲,斷言 stderr 含新訊息、不含帳密標記;只測 `try/catch` 取得的 `err.message` 不能證明 Node 實際印出的內容(堆疊首行含訊息)。
 - **清理 `./tmp/` 前先以 lstat 遞迴列連結**(不跟進):`readdirSync(withFileTypes)` + `lstatSync().isSymbolicLink()`(Windows 連接點亦回 true),遇連結只記錄不下探;列出結果見報告。刪除用 `rm -rf`(對連結本身刪除、不跟進)前須確認無連結,或先以 `cmd //c rmdir` 拆連結並回驗目標。
 
-## reladb-run03(2026-10-28,`genModelsByDB` 診斷輸出接上單一出口 R17-7;w-auto-sequelize 1.0.51;證據在 `C:\opensrcOper\dnow\20261028054319\agent-out\reladb-run03-evidence\`)
+## reladb-run03(2026-10-28,`genModelsByDB` 診斷輸出接上單一出口 R17-7;w-auto-sequelize 1.0.51;證據在 `主控任務夾 20261028054319 之 agent-out/reladb-run03-evidence/`)
 
 - **只升依賴不改碼並不會讓建構設定生效**:w-auto-sequelize 1.0.51 預設 `logging:false`、無 console,所以升版後 `genModelsByDB` 的預設輸出已靜默(「預設無輸出」案修前也是綠,屬回歸守則);但建構時的 `logging`/`logDetail`/`funLog` 完全不被承接(探測:建構 `logging:true` 無任何輸出)、失敗摘要沒有 `genModelsByDB ` 前綴、`opt.url` 不遮罩。修前紅的是「承接」「前綴」「遮罩 opt.url」這幾類案,不是「預設靜默」。
 - **`genModelsByDB` 的 `directory`/`database` 取建構時的 `opt.fdModels`/`opt.db`,不是 `option.fdModels`/`option.db`**(`WOrmReladb.mjs` `option.directory = opt.fdModels`、`option.database = opt.db`;既有行為,未動):測試若建構時 `fdModels: './models'`,`genModelsByDB` 會把產出的 model 檔寫回專案 `models/`、覆寫版控中的檔。測試一律把建構時 `fdModels` 指到 `test/_tmp/<案名>/` 內夾。
@@ -193,7 +193,7 @@
 - **測試鎖被他套件長時間占用時**:`quiet-run --lock` 會排隊(最多 3 小時),排隊期間指令尚未讀 `src/`,故不能同時改 src;做法是把修前 `src/` 與新測試複製到 `./tmp/<輪>/pre/`(inside repo,`node_modules` 向上解析仍可用),用一支腳本在**一次取鎖內**依序跑「修前快照(紅)」與「現行(綠)」。
 - **殘留警示**:`import * as G from '../src/getDiag.mjs'` 取命名空間可讓「修前不存在的新匯出」的測試個別失敗(TypeError)而非整檔 import 失敗,修前紅的統計才有意義。
 
-## 第 209/208 項(2026-10-31,連線空檔中斷查證 R18;`genModelsByDB` 失敗改 reject R17-7f;證據在 `C:\opensrcOper\dnow\20261031075230\agent-out\reladb-evidence\`)
+## 第 209/208 項(2026-10-31,連線空檔中斷查證 R18;`genModelsByDB` 失敗改 reject R17-7f;證據在 `主控任務夾 20261031075230 之 agent-out/reladb-evidence/`)
 
 - **「`src` 無 `.on('error'` 故會崩潰」要先問連線物件是誰建的**:本套件不自建驅動連線,全經 sequelize;sequelize 6 於 mssql(tedious)、mysql(mysql2)、mariadb、postgres(pg)之連線管理在連線建立後即永久 `connection.on('error')`(`lib/dialects/<方言>/connection-manager.js`)。同型缺陷(w-orm-postgresql 第 162 項)之前提是自建 `pg.Client`,此處不成立。四方言皆以真後端實測:空檔 `KILL`/`pg_terminate_backend` 後驅動確實發 `error` 事件,但監聽者數 n=1(sequelize 自掛),行程離開碼 0,其後 select 成功。結論不屬實,**不改 `src` 行為**。
 - **「驅動確實發了 error」才算打到空檔路徑**:探測以包裝 `EventEmitter.prototype.emit` 記錄每次 `error` 發出時 `listenerCount('error')`(僅觀察,於呼叫原 `emit` 之前先記錄,崩潰前以 `fs.writeSync(1, …)` 同步寫出);`errSeen` 為真且 n≥1 才證明「事件發出且有人接」,只看離開碼 0 可能是根本沒觸發事件。測試以此事件為同步點(不用 `sleep(N)`)。
@@ -210,7 +210,7 @@
 - **`npm i <套件>@latest` 重寫 `package.json`**:不只補檔尾換行,還把 `author` 改寫、補 `description`、`directories`、`type`、`bugs`、`homepage`(本輪實見);裝完以 Edit 還原為只剩兩個依賴版本號之差異(`git diff package.json`),`package-lock.json` 之 `version` 欄位隨 `package.json` 之 `version`(1.1.18)同步,屬 npm 衍生。單純 `npm i` 不會升已安裝版本(`^` 範圍已滿足),須 `npm i <套件>@latest`。
 - **暫換 `node_modules` 做修前紅/變異**:腳本 `mutate.mjs` 先備份(`rename`/`copy`)、套用、跑測試、還原並比對雜湊(`was-apply`/`was-restore`、`seq-apply`/`seq-restore`);w-auto-sequelize 1.0.52 以 `npm pack … --pack-destination` + `tar -C` 取得,不裝進 repo。
 
-## 第 210 項(2026-10-31,sqlite storage 無法開啟時各函數永不 settle 之修正 R19;探測與變異腳本在 `./tmp/reladb/` 結案時清除,證據在 `C:\opensrcOper\dnow\20261031101856\agent-out\reladb-evidence\`)
+## 第 210 項(2026-10-31,sqlite storage 無法開啟時各函數永不 settle 之修正 R19;探測與變異腳本在 `./tmp/reladb/` 結案時清除,證據在 `主控任務夾 20261031101856 之 agent-out/reladb-evidence/`)
 
 - **懸置之偵測用事件,不用牆鐘**:懸置之 Promise 不持有事件迴圈,其後迴圈排空而觸發 `beforeExit`(結束碼 13);子行程情境於 `beforeExit` 仍有未 settle 之步驟即回報 `pending`(`test/tools/sqliteOpenScenario.mjs`),修前每案約 0.5 秒即得結果。與第 209 項之探測法相反(那裡以保活計時器加 `Promise.race` 逾時才看得出懸置):二者不衝突,但**含保活計時器者看不到 `beforeExit`**,擇一即可;父行程另設 90 秒外層逾時只防「迴圈被他物撐住」之懸置,不表達規格。
 - **一個懸置會拖垮同行程所有實例**:模組層級 `pmq = pmQueue(1)`(`WOrmReladb.mjs:54`)全域共用,第一個永不 settle 之 `select` 占住佇列,其後**任何實例**(含正常檔)之 `useStable` 操作都排在其後而永不執行(`createStorage`、`init` 不經佇列,故不受影響)。同一探測於同一行程連跑各形態會得到「正常檔也 PENDING」之假象,**探測須每形態、每函數各自獨立行程**(測試亦然),否則前一個懸置污染後一個。驗 R19-2 須以 `bg`(只啟動不等待)啟動開啟失敗者,否則依序 `await` 之情境在第一步即停,看不出擋住後續。
@@ -221,7 +221,7 @@
 - **CRLF**:`src/WOrmReladb.mjs` 與 `README.md` 之工作樹為 CRLF(索引為 LF,`core.autocrlf=true`),`Edit` 工具保留之;以腳本批次替換時須先正規化為 LF 再套用、寫回時還原 CRLF(變異腳本首版因 `from` 含 `\n` 而 4 個「未套用」,即此)。新檔(LF)與既有 `src/getSqlStmt.mjs`、`test/*` 一致。
 - **`path` 含 NUL 之 storage**(範圍外,未修):`chkOrmStr(..., { nul: false })` 刻意不檢 NUL,sqlite3 把 `a\0b.sqlite` 截為檔名 `a`(探測 `probe-nul.mjs` 實測於工作夾得 `["a"]`),與 R13 同類之別名風險,待裁示。**(第 213 項已裁示並修:建構時拒收,見 R20。)**
 
-## 第 213 項(2026-10-31,sqlite 之 opt.storage 含 NUL 或恰為 `:memory:` 於建構時拒收 R20;探測與變異腳本在 `./tmp/reladb/` 結案時清除,證據在 `C:\opensrcOper\dnow\20261031112322\agent-out\`)
+## 第 213 項(2026-10-31,sqlite 之 opt.storage 含 NUL 或恰為 `:memory:` 於建構時拒收 R20;探測與變異腳本在 `./tmp/reladb/` 結案時清除,證據在 `主控任務夾 20261031112322 之 agent-out/`)
 
 - **同一標準分兩段檢**:建構迴圈(db、cl、url、storage)在 dialect 未知時執行,只能檢孤立代理(`nul:false`);sqlite 專用之 NUL 與 `:memory:` 須等 dialect 確定後(`throwUrlErr('invalid dialect …')` 之後)才檢,故 `chkOrmStr` 在 `WOrmReladb.mjs` 有兩處呼叫(`unit-wellformed` 盤點案已改 2)。若把 NUL 併入第一道迴圈,他方言之 `opt.storage`(不使用)會被誤拒,違反「其他方言不受影響」。
 - **`:memory:` 判斷必須在 `path.resolve` 之前、且用呼叫端原值**:`opt.storage = path.resolve(...)` 原在建構段最前,判斷放其後即永不命中(`:memory:` 已變成 `<cwd>/:memory:`)。故把 `path.resolve` 搬到判斷之後(同時使拒收時呼叫端之 `opt` 不被改寫);變異 M4(比對 `path.resolve` 後)與 M13(`path.resolve` 移回判斷之前)由此二案殺死。
@@ -230,7 +230,7 @@
 - **拒收之 NUL 路徑經 argv 傳子行程**:`JSON.stringify` 把 `\u0000` 寫成六字元跳脫,經 `spawn` 之 argv 不被 NUL 截斷,子行程 `JSON.parse` 還原成含 NUL 之字串(`api-sqlite-open` 之 `nul` 形態);若直接把含 NUL 之字串當 argv 傳,Node 會拒絕(`ERR_INVALID_ARG_VALUE`)。
 - **同一支變異腳本包在單一 `quiet-run --lock` 內**:腳本自己 `spawnSync` 跑 mocha(直接呼叫 `node_modules/mocha/bin/mocha.js`,不再經 quiet-run),一次取鎖、一次釋放;15 個變異約 1 分 47 秒(關鍵者另跑 `api-sqlite-open` 約 25 秒)。`from` 含換行者以 `fx()` 依檔案之 CRLF 轉換,並要求恰好比對 1 處,否則記 NOT-APPLIED。
 
-## reladb2(2026-10-31,api-diaglog R17-1 註解去除之盲點 R17-9;只動測試與文件;探測與變異腳本在 `./tmp/reladb2/` 結案時清除,證據在 `C:\opensrcOper\dnow\20261031112322\agent-out\reladb2-evidence\`)
+## reladb2(2026-10-31,api-diaglog R17-1 註解去除之盲點 R17-9;只動測試與文件;探測與變異腳本在 `./tmp/reladb2/` 結案時清除,證據在 `主控任務夾 20261031112322 之 agent-out/reladb2-evidence/`)
 
 - **盲區要量,不要憑印象**:以兩種正則各自把註解換成空白,比對「程式碼行在其一為空白、在另一不為空白」之行,得被誤吃者為第 162–256 行共 68 行程式碼(誤配區塊為第 161 行行註解之 `/*` 至第 268 行 JSDoc 之 `*/`);原報告寫「約 161–259」係上一輪新增 R20 區塊前之估計,數字隨 src 改動漂移。腳本 `hidden.mjs`(列出每一被誤吃之行)。
 - **變異驗證之設計**:①必含「可見區段」對照位置(CTRL):修前亦須被擊殺,證明偵測機制本身可用;只植隱形位置而全數存活,分不出「測試盲」與「測試根本偵測不到」。②**擊殺以『R17-1 之標題出現在 failing 段』判定,不用整檔離開碼**:修前於隱形位置植入 `console.log(1)`,整檔仍紅 2 案(實測為 `genModelsByTabs` 之兩案:〈檔案路徑預設不輸出…〉與〈寫檔失敗: 預設只列錯誤類別與代碼…〉,它們捕捉 console 輸出,被建構時多出之 `1` 打破;屬附帶擊殺,與 R17-1 無關),若以離開碼判定會把修前誤判為擊殺。③基準(未變異)非全綠即中止(上一輪無基準之變異曾誤判)。④植入點取「函數本體內縮排固定之陳述式之前」並以錨點整行比對恰 1 處,避免植在樣板字串或物件字面值內造成語法錯誤之假擊殺。
@@ -238,7 +238,7 @@
 - **為何修掃描端而非 src 端**:盲區之觸發條件是 src 之行註解含 `/*`(此處為遮罩說明之 `<scheme>://***`);任何遮罩樣式說明(`://***`、`*/*`)都可能再現,故掃描端必須行首錨定,不能要求 src 不寫。
 - **整批同型盤點之結果**:Grep `[\s\S]*?\*\/` 於 `test/` 得 4 處程式碼,僅 `api-diaglog` 一處不限位置;`unit-diaglog` 本即行首錨定,其餘兩處為前一輪新改/新增。`unit-diaglog` 其餘對 `WOrmReladb.mjs` 之 `readFileSync` 為原文 `indexOf`/正則比對,不去註解,無此問題(其風險方向相反:註解文字可能湊出匹配,但其標的字串皆為程式碼專有)。
 
-## mig-reladb(2026-10-29,遷移至 wsemi 共用診斷模組 R17-8;排程第 161 項第 2 波;腳本與輸出之證據在 `C:\opensrcOper\dnow\20261029002013\agent-out\mig-reladb-evidence\`)
+## mig-reladb(2026-10-29,遷移至 wsemi 共用診斷模組 R17-8;排程第 161 項第 2 波;腳本與輸出之證據在 `主控任務夾 20261029002013 之 agent-out/mig-reladb-evidence/`)
 
 - **固定詞彙與外來值同一個 catch**:七函數之整批 catch 同時攔得本套件之檢核錯誤(`invalid find`、`invalid data`、`instance is closed`、`can not import model`)與後端錯誤,依內容判斷會誤分(後端訊息也可能以 invalid 開頭);改以**來源登記**:`src/ownErr.mjs` 之 WeakSet(`ownErr` 產生、`markOwnErr` 登記既有物件),字串之 `si.err` 以身分比對。wsemi `cvOrmFind` 之 catch 一律重建 `invalid find: <固定原因>`(實讀其原始碼),故可整批登記;本套件其他會進 catch 之 `new Error` 都要換 `ownErr`,`unit-diaglog` 以「`throw new Error(` 只剩建構期 2 處」鎖住。
 - **驗固定詞彙原樣的方式**:以密碼恰為訊息子字串建實例(`invalid`、`import`、`closed`,皆 ≥4 字元才進 reject 清單),並在同一實例上放一個含該字的外來錯誤作對照(仍被遮),才能證明原樣是分流所致而非遮罩沒作用。
@@ -289,3 +289,26 @@
 - **`chkOrmData` 走訪含繼承可列舉屬性**:類別原型之 getter 為不可列舉,不受影響;物件字面值原型上之 getter 與繼承之資料屬性為可列舉,會被走訪(含巢狀)。Map/Set/Error/陣列依內部槽判型,`Object.create` 後會失去內部槽,故 `shadowPk` 只對 `[object Object]` 之非陣列物件建立檢視,其餘維持原走訪(以 Map 子類別單元測試釘住;去除守衛之變異 M17 轉紅)。
 - **行尾**:`src/WOrmReladb.mjs`、`README.md` 為 CRLF,`src/cvFind.mjs`、`test/*`、`sgud/*` 為 LF;`Edit` 保留各檔既有行尾(改後以 Grep `\r$` 計數核對 CRLF 檔全為 CRLF)。變異腳本之 `from` 字串皆為單行,不受行尾影響。
 - **變異之安排**:16 個變異包在 2 次 `quiet-run --lock`(各約 7 分鐘,不超過 15 分鐘),腳本自行 `spawnSync` mocha(sqlite 版 `api-pkown` + `unit-pkown`,約 40 秒/個),副本 `tmp/orl569/mut/`。`M09`(`hasOwnProperty` 取代 `propertyIsEnumerable`)於 API 層為等價(`cloneDeep` 不複製不可列舉鍵),靠 `unit-pkown` 之不可列舉形狀殺死。
+
+## 第 846 項(2026-12-04,曆法判定改用 wsemi `isday`/`istimems`,R26;探測、對拍、變異腳本在 `./tmp/rwor/` 結案時清除,紀錄在主控任務夾之 `agent-out/rwor-修正報告.md`)
+
+- **換掉自寫判定前先比邊界**:wsemi 之 `isday`/`istimems` 收年 0000(本套件限 1–9999),直接代換會放寬查詢條件,必須併 `inYearRange`;帶時區字串之時分秒仍由 `Date.parse` 判(V8 收 `24:00:00`),不要順手改用 `istimeTZ` 收嚴(會改查詢條件)。
+- **`parseNoTzLocal` 換不掉**:它的拒收(夏令跳過、整日跳過之日)是主機時區之性質,wsemi 之判定函數刻意不經主機時區。
+- **子行程多時區之期望值勿釘 sequelize 之 DATEONLY SQL 文字**:sequelize 以 moment 在主機本地時間格式化 DATEONLY,整日跳過之日(Pacific/Apia 2011-12-30)會位移一日(改前碼亦同);只斷言受理與否。
+- **「行為不變」之重構怎麼證**:新舊兩版同一程序匯入,固定種子之隨機輸入(含越界年月日時分秒)在 8 個時區子行程對拍,並先以 3 種變異驗工具抓得到差異;修前紅只有結構守門案。
+- **打包副作用**:`isday`/`istimems` 之 `assertDayjs` 使 dist 內嵌 dayjs(+約 9 KB)。
+- **乾淨目錄驗包**:npm 擋安裝腳本,`sqlite3` 原生 binding 不會自建,`Could not locate the bindings file`;把本套件 `node_modules/sqlite3/build/Release/node_sqlite3.node`(同版)複製過去再跑。
+
+## 第 846 項補輪(2026-12-04,帶時區字串之時分秒,R27)
+
+- **V8 對帶時區字串之超界值**:ISO 寫法只收 `24:00[:00[.000]]`(讀作次日),分/秒 60、時 25 解析失敗;但舊式寫法(`… 23:59:60 GMT`)會把秒 60 吞掉讀成 23:59:00;moment 同樣收 24:00。寫入側(`new Date`/moment)受理之寫法遠多於條件側(`reIsoTz`),時分秒檢核須以「字串結尾之時區指示」認定,不能只套條件側之文法。
+- **寫入側物件值**:`new Date(obj)` 走 ToPrimitive(default),陣列、`String` 包裝、自訂 `toString` 都能帶入帶時區字串;檢核與建構須取同一次原始值(`Date.prototype[Symbol.toPrimitive].call(obj, 'number')` 即一般物件之 OrdinaryToPrimitive);跨 realm `Date` 以時間內部槽辨認(否則經 `toString` 遺失毫秒)。
+- **同一 `w` 之無 instance 呼叫會關掉共用之 sequelize**:測試套組持有 `ins` 時,所有呼叫都要帶 `cs`,否則其後之案全報 `instance is closed`(新案一條漏帶即連鎖 73 紅)。
+- **只測「越界須拒」驗不到取值路徑**:自訂 `Symbol.toPrimitive` 被忽略時會因別的理由照樣被拒,須併「合法值須受理」之案(變異 M12)。
+
+## 第 846 項補輪二次(2026-12-04,寫入側日期字串須合法,R27)
+
+- **JavaScript 進位之寫法遠多於 ISO**:`2024/02/30`、`02/30/2024`、`30 Feb 2024`、`Feb 30, 24`、`+002024-02-30` 全被寫成 03-01;上一輪只列了兩例,需先實測「受理寫法 × 不存在日期」之全表再定範圍。
+- **不解析寫法而判日期存在**:把日期部分之 29/30/31 換成 28(與 27)交同一解析器,兩次之日皆隨之改變即為日欄(28 日必存在),取其年月再以 `isday` 判原日;只做一次替換會把年份欄 31 誤當日欄(`2/28/31`)。時間與時區字樣須先剔除(否則時區換算使日偏移,負偏移時區才現形——本機 +8 之單元測試看不出,要子行程多時區)。
+- **「結果等價」的步驟可能是效能必需**:剔括號對結果無影響,但不剔時註解內大量數字使迴圈次數無界。
+- **覆蓋檢查比對拍更能抓漏**:產生器自帶「此值是否合法」,要求不合法者新版零受理(escape=0);首跑 1488 個漏網全是產生器自身之判定錯(寫法未寫出秒、V8 把 32 當年份),須逐一看樣本才能改產生器而非改判準。

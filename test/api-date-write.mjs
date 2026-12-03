@@ -198,6 +198,40 @@ export function defineDateWriteSuites(label, getOpt) {
             })
         }
 
+        // ---- 日期字串之時分秒超出00:00:00–23:59:59或日期不存在(R27; JavaScript讀作次日或進位至次月) × 5入口 × DATE、DATEONLY欄 ----
+        let badTime = [
+            ['24:00:00Z', '2024-02-29T24:00:00Z'],
+            ['24:00+08:00', '2024-02-29T24:00+08:00'],
+            ['無時區24:00', '2024-02-29T24:00:00'],
+            ['帶時區不存在日期', '2024-02-30T00:00:00Z'],
+            ['無時區不存在日期', '2023-02-29T10:00:00'],
+            ['斜線不存在日期', '2024/04/31'],
+        ]
+        for (let entry of entries) {
+            for (let [lab, s] of badTime) {
+                for (let col of ['d', 'o']) {
+                    it(`${entry[0]} × ${col === 'd' ? 'DATE' : 'DATEONLY'}欄 日期或時分秒不合法 ${lab}: 整批reject、資料不變`, async function() {
+                        await runReject(entry, mk(entry[3], [[1, col, s]]), want(1, col))
+                    })
+                }
+            }
+        }
+
+        it('條件側(select、delAll)對帶時區時分秒超出範圍之字串reject invalid find, delAll不刪任何列(R27)', async function() {
+            await reset()
+            await w.insert({ id: 'c1', d: '2024-02-29T12:00:00Z' }, cs)
+            let before = await dump()
+            for (let find of [{ d: '2024-02-29T24:00:00Z' }, { d: { $lt: '2024-02-29T24:00+08:00' } }, { d: { $in: ['2024-02-29T12:00:00Z', '2024-02-29 24:00:00+0800'] } }]) {
+                for (let fn of ['select', 'delAll']) {
+                    let r = await settle(w[fn](find, cs)) //帶instance(同本套組其他呼叫; 同一w之無instance呼叫會關閉共用之sequelize)
+                    assert.ok(r.err !== undefined, `${fn} ${JSON.stringify(find)} 應reject`)
+                    assert.ok(msgOf(r.err).startsWith('invalid find: value [2024-02-29'), msgOf(r.err))
+                    assert.ok(msgOf(r.err).indexOf('does not match column type [date]') >= 0, msgOf(r.err))
+                }
+            }
+            assert.deepStrictEqual(await dump(), before)
+        })
+
         // ---- 位置與多欄 × 5入口 ----
         let bad = () => new Date(8.64e15)
         let positions = [
@@ -230,6 +264,7 @@ export function defineDateWriteSuites(label, getOpt) {
             ['Date 年9999末刻', { d: new Date('9999-12-31T23:59:59.999Z') }, { d: '9999-12-31T23:59:59.999Z' }],
             ['epoch 年1首刻與年9999末刻(d與d2)', { d: Date.parse('0001-01-01T00:00:00.000Z'), d2: Date.parse('9999-12-31T23:59:59.999Z') }, { d: '0001-01-01T00:00:00.000Z', d2: '9999-12-31T23:59:59.999Z' }],
             ['ISO字串 年1首刻與年9999末刻', { d: '0001-01-01T00:00:00.000Z', d2: '9999-12-31T23:59:59.999Z' }, { d: '0001-01-01T00:00:00.000Z', d2: '9999-12-31T23:59:59.999Z' }],
+            ['帶時區字串之時分秒上界(R27, d與d2)', { d: '2024-02-29T23:59:59Z', d2: '2024-02-29T23:59:59+08:00' }, { d: '2024-02-29T23:59:59.000Z', d2: '2024-02-29T15:59:59.000Z' }],
             ['DATEONLY 年1首日(字串)', { o: '0001-01-01' }, { o: '0001-01-01' }],
             ['DATEONLY 年9999末日(字串)', { o: '9999-12-31' }, { o: '9999-12-31' }],
             ['DATEONLY Date年中', { o: new Date('2026-06-15T12:00:00Z') }, { o: '2026-06-15' }],

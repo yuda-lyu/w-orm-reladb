@@ -547,6 +547,17 @@ A value **inside** your data that cannot be read (an `id` property, a member of 
 - **Who is affected**: only code that passes such values (revoked proxies and throwing getters); every readable input behaves as before.
 - Not changed: `select` and `delAll` (the condition check of `wsemi` reports `invalid find: an exception was thrown while reading the condition`).
 
+### Breaking changes: a date string must name a date that exists and a time from `00:00:00` to `23:59:59`
+
+JavaScript (and `moment`, used for `DATEONLY` columns) reads a date that does not exist as a later one (`2024-02-30` becomes `2024-03-01`) and `24:00` as the next day. Such strings are now refused in conditions and on write. On write this covers every notation that was accepted (ISO 8601 with or without a time zone, `2024/02/30`, `02/30/2024`, `30 Feb 2024`, two digit years, ...), as a string or a `String` object, and for `DATE` columns any value that `new Date` converts through such a string. Numbers and `Date` objects are not affected.
+
+| where | before | now |
+|---|---|---|
+| `select`, `delAll` on a `DATE` column; `cvFind` with any `dateNoTz`; `toFloating` | `{ d: '2024-02-29T24:00:00Z' }` was compared with `2024-03-01T00:00:00Z` (`toFloating` returned that wall clock time); dates that do not exist were already refused | rejects `invalid find: value [...] does not match column type [date] at [...]` (`toFloating` returns `null`) |
+| `insert`, `insertBulk`, `save` on `DATE` and `DATEONLY` columns | `'2023/02/29'` or `'2024-02-29 24:00'` were stored as a later day, and so was `'2024-02-30T00:00:00Z'` on `DATE` columns (`DATEONLY` columns already refused it) | the whole batch rejects `invalid data: date is not a valid time in years 1-9999 at [data[i].column]`, nothing is written |
+
+Write `2024-03-01T00:00:00Z` for the end of `2024-02-29`.
+
 ## Before Installation
 > If you need to use encrypted sqlite, you need to manually install `@journeyapps/sqlcipher`, as follows:
 >1. Open visual studio code by system administrator.

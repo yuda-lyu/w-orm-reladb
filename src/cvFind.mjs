@@ -3,6 +3,9 @@ import get from 'lodash-es/get.js'
 import cvOrmFind from 'wsemi/src/cvOrmFind.mjs'
 import chkOrmStr from 'wsemi/src/chkOrmStr.mjs'
 import chkOrmData from 'wsemi/src/chkOrmData.mjs'
+import isday from 'wsemi/src/isday.mjs'
+import istime from 'wsemi/src/istime.mjs'
+import istimems from 'wsemi/src/istimems.mjs'
 import { ownErr, markOwnErr } from './ownErr.mjs'
 
 
@@ -79,6 +82,18 @@ let reIntStd = /^(0|-?[1-9]\d*)$/
 let reIsoTz = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(:(\d{2})(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})$/
 
 
+//以下樣式供日期字串之時分秒範圍與日期存在之檢核(R27); 寫入側沿用sequelize受理之各種寫法(new Date之ISO與舊式解析、moment之ISO寫法)
+//時分秒: reIsoCompact為ISO 8601之只寫時或無冒號時間(new Date不收, DATEONLY欄之moment受理), 須以ISO日期起首以免誤認年份等數字, 先比之(否則只寫時者其後偏移之'08:00'被當成時間);
+//reClockFirst取第一個「時:分[:秒[.小數]]」(時間必在時區偏移之前)
+let reClockFirst = /(\d{1,2}):(\d{1,2})(?::(\d{1,2})(?:[.,]\d+)?)?/
+let reIsoCompact = /^\s*(?:[+-]\d{6}|\d{4})(?:(?:-?W\d{2}(?:-?\d)?|-?\d{2}-?\d{2}|-?\d{3})[T ]|-\d{2}T)(\d{2})(?:(\d{2})(?:(\d{2})(?:[.,]\d+)?)?)?\s*(?:z|[+-]\d{2}(?::?\d{2})?)?\s*$/i
+//判定日期是否存在時剔除之時間(含AM/PM與其後之Z或偏移)與時區字樣, 只留日期部分
+let reClockSeg = /t?\d{1,2}:\d{1,2}(?::\d{1,2}(?:[.,]\d+)?)?(?:\s*[ap]\.?m\.?)?(?:\s*(?:z|[+-]\d{1,2}(?::?\d{2})?))?/gi
+let reZoneWord = /\b(?:utc|ut|gmt)(?:\s*[+-]\d{1,2}(?::?\d{2})?)?\b|\b[ecmp][sd]t\b|(?<=\d)z\b|(?<=\s)[+-]\d{2}:?\d{2}(?!\d)/gi
+//可能超出該月天數之日(含前導零)
+let reDay29To31 = /(?<!\d)0*(29|30|31)(?!\d)/g
+
+
 //日期字串, 供DATEONLY欄
 let reDateOnly = /^(\d{4})-(\d{2})-(\d{2})$/
 
@@ -91,6 +106,8 @@ let reIsoNoTz = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d+
  * 依主機時區解析無時區之ISO 8601日期時間字串為Date, 不合法(格式不符、曆法上不存在、主機時區下不存在)者回傳null
  * 註: 不用Date.parse, 因帶空白分隔等寫法屬實作定義; 以本地時間建構後逐欄回驗, 如2026-02-30、24:00:00、60秒、夏令跳過之時刻皆為null
  * 註: 小數秒取前三位(截斷至毫秒); 夏令重疊之時刻取較早者(Date之行為)
+ * 註: 本函數為主機時區之換算(含主機時區下是否存在), wsemi之isday、istimems刻意不經主機時區(夏令跳過之時刻、整日跳過之日皆為有效), 無對應函數, 故保留本地回驗;
+ * 年0–99因new Date(y,..)對映為19xx而回驗不符, 一律拒收(R4)
  *
  * @ignore
  */
@@ -119,18 +136,15 @@ function parseNoTzLocal(s) {
 
 /**
  * 以UTC分量建構Date(牆上時間分量作為UTC瞬間, 即浮動時間), 曆法上不存在或年不在1–9999者回傳null
- * 註: 以setUTCFullYear設定完整年份(Date.UTC把0–99年映射為1900–1999); 逐欄回驗, 如2026-02-30、24:00:00、60秒皆為null; 與主機時區無關(夏令跳過之時刻在浮動空間亦合法)
+ * 註: 分量組成'YYYY-MM-DDTHH:mm:ss.SSS'後以wsemi之istimems逐欄驗證(如2026-02-30、24:00:00、60秒皆為false; 年0–99不對映為19xx; 不經主機時區, 夏令跳過之時刻在浮動空間亦合法),
+ * istimems收年0000而本套件不收, 故另以inYearRange限年; 通過者以帶Z之ISO 8601字串建構
  *
  * @ignore
  */
 function utcOfParts(y, mo, d, h, mi, sec, ms) {
-    let t = new Date(0)
-    t.setUTCFullYear(y, mo - 1, d)
-    t.setUTCHours(h, mi, sec, ms)
-    if (t.getUTCFullYear() !== y || t.getUTCMonth() !== mo - 1 || t.getUTCDate() !== d || t.getUTCHours() !== h || t.getUTCMinutes() !== mi || t.getUTCSeconds() !== sec || t.getUTCMilliseconds() !== ms) {
-        return null
-    }
-    return inYearRange(y) ? t : null
+    let p = (n, w = 2) => String(n).padStart(w, '0')
+    let wall = `${p(y, 4)}-${p(mo)}-${p(d)}T${p(h)}:${p(mi)}:${p(sec)}.${p(ms, 3)}`
+    return istimems(wall) && inYearRange(y) ? new Date(`${wall}Z`) : null
 }
 
 
@@ -159,7 +173,7 @@ function floatOf(v) {
             return utcOfParts(Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4]), Number(m[5]), m[6] === undefined ? 0 : Number(m[6]), ms)
         }
         let mt = v.match(reIsoTz)
-        if (mt === null || !isCalendarDate(mt[1], mt[2], mt[3])) {
+        if (mt === null || !isDayInRange(v.slice(0, 10)) || !isTimeInRange(v)) {
             return null
         }
         inst = new Date(Date.parse(v.replace(' ', 'T')))
@@ -202,19 +216,87 @@ function toFloating(v) {
 
 
 /**
- * 判定年月日是否為曆法上存在之日期, 如2026-02-30不存在; 年須在1以上(年0000不收)
- * 註: 不用Date.UTC(y,..)建構, 因其把0–99年映射為1900–1999而使年0001–0099之字串被誤拒; 以setUTCFullYear設定完整年份
+ * 判定'YYYY-MM-DD'是否為曆法上存在且年在1–9999之日期, 如2026-02-30不存在
+ * 註: 曆法判定用wsemi之isday(逐欄驗證, 不經主機時區, 年0001–0099不對映為19xx); isday收年0000而本套件不收, 故另以inYearRange限年
  *
  * @ignore
  */
-function isCalendarDate(y, m, d) {
-    let yn = Number(y)
-    if (yn < 1) {
-        return false
+function isDayInRange(s) {
+    return isday(s) && inYearRange(Number(s.slice(0, 4)))
+}
+
+
+/**
+ * 剔除括號註解(依巢狀深度, 未閉合者至字串尾), 與舊式解析之忽略方式一致; 線性走訪
+ *
+ * @ignore
+ */
+function dropComments(s) {
+    let depth = 0
+    let r = ''
+    for (let c of s) {
+        if (c === '(') {
+            r += depth === 0 ? ' ' : ''
+            depth++
+        }
+        else if (c === ')' && depth > 0) {
+            depth--
+        }
+        else if (depth === 0) {
+            r += c
+        }
     }
-    let t = new Date(0)
-    t.setUTCFullYear(yn, Number(m) - 1, Number(d))
-    return t.getUTCFullYear() === yn && t.getUTCMonth() === Number(m) - 1 && t.getUTCDate() === Number(d)
+    return r
+}
+
+
+/**
+ * 判定日期字串之時分秒是否在00:00:00–23:59:59(24:00不收), 與無時區之'local'、'floating'路徑一致; 條件側(isKindOk、floatOf)與寫入側(chkWriteDate)共用(R27)
+ * 註: 範圍判定用wsemi之istime(同istimeTZ去除時區後之判定; istimeTZ本身不收±hhmm、省秒與任意位數之小數秒); JavaScript與moment把24:00讀作次日00:00(分、秒60與時25以上多數寫法本即解析失敗)
+ * 註: 無時間之字串回傳true
+ *
+ * @ignore
+ */
+function isTimeInRange(s) {
+    let t = dropComments(s)
+    let m = t.match(reIsoCompact) || t.match(reClockFirst)
+    let p = (v) => (v || '0').padStart(2, '0')
+    return m === null || istime(`2000-01-01T${p(m[1])}:${p(m[2])}:${p(m[3])}`)
+}
+
+
+/**
+ * 取解析結果t中日為d者之[年, 月]: ISO純日期寫法以UTC解析, 其餘以主機時區解析; t之日非d者回傳null
+ *
+ * @ignore
+ */
+function ymOfDay(t, d) {
+    if (t.getUTCDate() === d && t.getUTCHours() === 0 && t.getUTCMinutes() === 0) {
+        return [t.getUTCFullYear(), t.getUTCMonth() + 1]
+    }
+    return t.getDate() === d ? [t.getFullYear(), t.getMonth() + 1] : null
+}
+
+
+/**
+ * 判定日期字串所寫之日期是否存在(JavaScript對不存在之日期進位, 如2024-02-30讀作03-01), 限寫入側用(R27)
+ * 作法: 以轉換器同一解析(new Date)取其對該寫法之年月——把日期部分之29、30、31改為28、27解析, 兩者之日皆隨之改變者即日欄(28日必存在而不進位), 再以wsemi之isday判該年月是否有原日;
+ * 不限日期寫法(ISO、斜線、英文月名、兩位數年等), 解析不了者(NaN)不判, 由呼叫端之轉換結果決定
+ * 註: 須於轉換器受理該字串後呼叫(受理之字串只含少數數字, 迴圈有界)
+ *
+ * @ignore
+ */
+function isWrittenDayExisting(s) {
+    //剔括號註解不影響判定(雙探已排除註解內數字), 係為使迴圈次數有界(註解內可放任意多數字)
+    let dp = dropComments(s).replace(reClockSeg, ' ').replace(reZoneWord, ' ')
+    for (let m of dp.matchAll(reDay29To31)) {
+        let at = (d) => ymOfDay(new Date(dp.slice(0, m.index) + d + dp.slice(m.index + m[0].length)), d)
+        let ym = at(28)
+        if (ym !== null && at(27) !== null && !isday(`${String(ym[0]).padStart(4, '0')}-${String(ym[1]).padStart(2, '0')}-${m[1]}`)) {
+            return false
+        }
+    }
+    return true
 }
 
 
@@ -447,7 +529,39 @@ function getDateOnlySanitizer(type) {
 
 
 /**
+ * 取new Date(v)所用之原始值: Date(含跨realm)原樣, 其他物件(String包裝、陣列、含自訂valueOf、toString或Symbol.toPrimitive者)依new Date之轉換(ToPrimitive, hint default)取一次,
+ * 使寫入側檢核之字串即建構所用者(檢查之值即使用之值); 非物件原樣
+ *
+ * @ignore
+ */
+function toDateArg(v) {
+    if (v === null || typeof v !== 'object') {
+        return v
+    }
+    try {
+        dateGetTime.call(v)
+        return v //有時間內部槽者, new Date直接取其時間值, 不做ToPrimitive
+    }
+    catch (e) {}
+    let f = v[Symbol.toPrimitive]
+    let p = f === undefined || f === null ? Date.prototype[Symbol.toPrimitive].call(v, 'number') : f.call(v, 'default') //前者為一般物件之valueOf、toString順序
+    return p !== null && typeof p === 'object' ? NaN : p //new Date遇ToPrimitive回物件者拋錯, 此處以無效時間表示
+}
+
+
+/**
+ * 判定寫入之日期字串: 日期須存在、時分秒須在00:00:00–23:59:59(R27); 須於轉換器受理後呼叫(見isWrittenDayExisting)
+ *
+ * @ignore
+ */
+function isWritableDateStr(s) {
+    return isTimeInRange(s) && isWrittenDayExisting(s)
+}
+
+
+/**
  * 檢核寫入DATE/DATEONLY欄之單一值(R12), 回傳{ok, v}: ok為是否為「年份在1–9999之有效時間」, v為建議寫回之標準值(undefined表示維持原值)
+ * 註: 日期字串(含物件經new Date取得之字串)所寫日期不存在或時分秒超出00:00:00–23:59:59者(JavaScript與moment會進位至次月、次日)一律無效(R27)
  * 註: date——以sequelize之DATE._sanitize同一轉換取得時間(Date原樣, 其餘truthy值new Date(值)), 以inDateRange判定UTC年份;
  * falsy值sequelize不轉換, 僅0(epoch 0)有效, 其餘('', false, NaN)會被存為文字Invalid date而拒收
  * 註: dateonly——sequelize以moment(值)依主機本地時間格式化為YYYY-MM-DD文字存入, 以該型別之_sanitize所得之文字(= 實際存入者)判定:
@@ -472,8 +586,9 @@ function chkWriteDate(v, kind, sanitize) {
     }
     try {
         if (kind === 'date') {
-            let ms = (v instanceof Date ? v : new Date(v)).getTime()
-            if (!inDateRange(ms)) {
+            let x = v instanceof Date ? v : toDateArg(v)
+            let ms = (x instanceof Date ? x : new Date(x)).getTime()
+            if (!inDateRange(ms) || (typeof x === 'string' && !isWritableDateStr(x))) {
                 return { ok: false, v: undefined }
             }
             return { ok: true, v: typeof v === 'object' ? new Date(ms) : undefined }
@@ -481,6 +596,10 @@ function chkWriteDate(v, kind, sanitize) {
         let s = sanitize(v)
         let m = typeof s === 'string' ? s.match(reDateOnly) : null
         if (m === null || !inYearRange(Number(m[1]))) {
+            return { ok: false, v: undefined }
+        }
+        //moment只把字串與String包裝物件當字串解析, 其他物件(陣列、物件寫法)為分量寫法, 其不存在之日期本即無效
+        if ((typeof v === 'string' || v instanceof String) && !isWritableDateStr(String.prototype.valueOf.call(v))) {
             return { ok: false, v: undefined }
         }
         return { ok: true, v: typeof v === 'object' ? s : undefined }
@@ -600,8 +719,7 @@ function isKindOk(v, kind, scale = null) {
         if (typeof v !== 'string') {
             return false
         }
-        let m = v.match(reIsoTz)
-        if (m === null || !isCalendarDate(m[1], m[2], m[3])) {
+        if (!reIsoTz.test(v) || !isDayInRange(v.slice(0, 10)) || !isTimeInRange(v)) {
             return false
         }
         let ms = Date.parse(v.replace(' ', 'T'))
@@ -612,8 +730,7 @@ function isKindOk(v, kind, scale = null) {
         if (typeof v !== 'string') {
             return false
         }
-        let m = v.match(reDateOnly)
-        return m !== null && isCalendarDate(m[1], m[2], m[3])
+        return isDayInRange(v)
     }
     if (kind === 'bool') {
         return typeof v === 'boolean' || v === 0 || v === 1
