@@ -93,6 +93,28 @@ describe('日期曆法判定: 單一出處為wsemi', function() {
         assert.ok(ymAt.indexOf('getUTCMonth') >= 0 && ymAt.indexOf('getUTCDate') >= 0, 'getUTCMonth、getUTCDate須在ymOfDay內')
     })
 
+    it('\'local\'之主機時區換算由wsemi之time2msTZ(第866項, R4): src內不以本地分量建構Date逐欄回驗; 主機時區名只在hostTimeZone取得', function() {
+        //舊寫法(new Date(y, mo - 1, d, h, mi, sec, ms)後以getHours等本地getter逐欄回驗)之識別字: 允許站點只cvFind.mjs之floatOf所用之內建getter取得處(Date.prototype.getHours等各1)
+        let c = src('cvFind.mjs')
+        assert.ok(c.indexOf('function inDateRange(ms)') >= 0, '掃描失明: 去註解後缺已知程式碼')
+        assert.strictEqual(count(c, /import time2msTZ from 'wsemi\/src\/time2msTZ\.mjs'/g), 1)
+        let fn = c.slice(c.indexOf('function parseNoTzLocal('), c.indexOf('function utcOfParts('))
+        assert.ok(fn.length > 0 && fn.indexOf('time2msTZ(') >= 0, 'parseNoTzLocal須經time2msTZ換算')
+        let host = c.slice(c.indexOf('function hostTimeZone('), c.indexOf('function parseNoTzLocal('))
+        assert.ok(host.indexOf('resolvedOptions') >= 0, 'hostTimeZone須取resolvedOptions().timeZone')
+        let files = fs.readdirSync('./src').filter((v) => /\.(mjs|js)$/.test(v))
+        assert.ok(files.length >= 8, `掃描檔數: ${files.length}`)
+        for (let f of files) {
+            let s = src(f)
+            for (let name of ['getHours', 'getMinutes', 'getSeconds', 'getMilliseconds']) {
+                assert.strictEqual(count(s, new RegExp(`\\b${name}\\b`, 'g')), f === 'cvFind.mjs' ? 1 : 0, `${f}: ${name}`)
+            }
+            assert.strictEqual(count(s, /\bgetTimezoneOffset\b/g), 0, `${f}: getTimezoneOffset`)
+            assert.strictEqual(count(s, /\bresolvedOptions\b/g), f === 'cvFind.mjs' ? 1 : 0, `${f}: resolvedOptions`)
+        }
+        assert.ok(c.indexOf('Date.prototype.getHours') >= 0, 'getHours之允許站點須為floatOf之內建getter取得處')
+    })
+
 })
 
 
@@ -470,7 +492,7 @@ describe('日期之主機時區行為(node子行程env.TZ)', function() {
     }
     let NAMES = Object.keys(ZONES)
 
-    let u = (s) => `${s}:00.000 +00:00`
+    let u = (s) => (s.length === 16 ? `${s}:00.000 +00:00` : `${s}.000 +00:00`) //'YYYY-MM-DD HH:mm'或'YYYY-MM-DD HH:mm:ss'
     let f = (s) => `${s}.000Z`
 
     //LOCAL, 'local'(依主機時區解析)之期望, 依NAMES順序; 'ERR'為該時區下不存在(夏令跳過、整日跳過)或曆法不存在
@@ -598,6 +620,128 @@ describe('日期之主機時區行為(node子行程env.TZ)', function() {
         epochs.forEach(([ms, want], k) => {
             assert.strictEqual(r.results[CAL.length + k], want, `floatingEpoch ${ms}`)
         })
+    })
+
+    //第866項('local'改經wsemi之time2msTZ; R4②⑥): 主機時區下之空窗(不存在)拒收、重疊(出現兩次)取較早者, 兩端之邊界(空窗前1秒、空窗後首刻、重疊首刻與末秒、重疊後首刻)
+    //期望為各時區之tzdata事實(偏移見註), 依時區列出[字串, 送出之UTC時間或'ERR']; 無夏令之時區(Asia/Taipei)同一批字串皆唯一
+    let GAPS = {
+        //EST -05:00 / EDT -04:00; 2026-03-08 02:00→03:00, 2026-11-01 02:00→01:00
+        'America/New_York': {
+            probes: [300, 240],
+            rows: [
+                ['2026-03-08T01:59:59', u('2026-03-08 06:59:59')],
+                ['2026-03-08T02:00:00', 'ERR'],
+                ['2026-03-08T02:30:00', 'ERR'],
+                ['2026-03-08T02:59:59.999', 'ERR'],
+                ['2026-03-08T03:00:00', u('2026-03-08 07:00')],
+                ['2026-11-01T00:59:59', u('2026-11-01 04:59:59')],
+                ['2026-11-01T01:00:00', u('2026-11-01 05:00')], //重疊取EDT(較早)
+                ['2026-11-01T01:30:00', u('2026-11-01 05:30')],
+                ['2026-11-01T01:59:59', u('2026-11-01 05:59:59')],
+                ['2026-11-01T02:00:00', u('2026-11-01 07:00')],
+            ],
+        },
+        //GMT +00:00 / BST +01:00; 2026-03-29 01:00→02:00, 2026-10-25 02:00→01:00
+        'Europe/London': {
+            probes: [0, -60],
+            rows: [
+                ['2026-03-29T00:59:59', u('2026-03-29 00:59:59')],
+                ['2026-03-29T01:00:00', 'ERR'],
+                ['2026-03-29 01:30', 'ERR'],
+                ['2026-03-29T02:00:00', u('2026-03-29 01:00')],
+                ['2026-10-25T00:59:59', u('2026-10-24 23:59:59')],
+                ['2026-10-25T01:00:00', u('2026-10-25 00:00')], //重疊取BST(較早)
+                ['2026-10-25T01:30:00.5', '2026-10-25 00:30:00.500 +00:00'],
+                ['2026-10-25T01:59:59', u('2026-10-25 00:59:59')],
+                ['2026-10-25T02:00:00', u('2026-10-25 02:00')],
+            ],
+        },
+        //+10:30 / 夏令+11:00(半小時); 2026-10-04 02:00→02:30, 2026-04-05 02:00→01:30
+        'Australia/Lord_Howe': {
+            probes: [-660, -630],
+            rows: [
+                ['2026-10-04T01:59:59', u('2026-10-03 15:29:59')],
+                ['2026-10-04T02:00:00', 'ERR'],
+                ['2026-10-04T02:15:00', 'ERR'],
+                ['2026-10-04T02:30:00', u('2026-10-03 15:30')],
+                ['2026-04-05T01:29:59', u('2026-04-04 14:29:59')],
+                ['2026-04-05T01:30:00', u('2026-04-04 14:30')], //重疊取+11:00(較早)
+                ['2026-04-05T01:45:00', u('2026-04-04 14:45')],
+                ['2026-04-05T02:00:00', u('2026-04-04 15:30')],
+            ],
+        },
+        //整日跳過: 2011-12-29 24:00(-10:00)即2011-12-31 00:00(+14:00)
+        'Pacific/Apia': {
+            probes: [-780, -780],
+            rows: [
+                ['2011-12-29T23:59:59', u('2011-12-30 09:59:59')],
+                ['2011-12-30T00:00:00', 'ERR'],
+                ['2011-12-30T23:59:59', 'ERR'],
+                ['2011-12-31T00:00:00', u('2011-12-30 10:00')],
+            ],
+        },
+        //+08:00, 無夏令: 他時區之空窗與重疊之字串於此皆唯一
+        'Asia/Taipei': {
+            probes: [-480, -480],
+            rows: [
+                ['2026-03-08T02:30:00', u('2026-03-07 18:30')],
+                ['2026-11-01T01:30:00', u('2026-10-31 17:30')],
+                ['2026-03-29T01:30:00', u('2026-03-28 17:30')],
+                ['2026-10-25T01:30:00', u('2026-10-24 17:30')],
+                ['2026-10-04T02:15:00', u('2026-10-03 18:15')],
+                ['2011-12-30T12:00:00', u('2011-12-30 04:00')],
+            ],
+        },
+    }
+
+    Object.keys(GAPS).forEach((tz) => {
+
+        it(`${tz}: 時區已生效; 'local'之空窗拒收、重疊取較早者、邊界(第866項, R4②⑥)`, function() {
+            let { probes, rows } = GAPS[tz]
+            let r = run(tz, rows.map(([s]) => ['local', s]), [Date.UTC(2026, 0, 15), Date.UTC(2026, 6, 15)])
+            assert.deepStrictEqual(r.offsets, probes, '時區未生效')
+            assert.strictEqual(r.zone, tz, '子行程之主機時區名')
+            rows.forEach(([s, want], k) => {
+                assert.strictEqual(r.results[k], want, `local ${s}`)
+            })
+        })
+
+    })
+
+    it('主機時區名不為Intl所收(TZ為不存在之時區名)者: \'local\'一律拒收, 其餘路徑不受影響(第866項; 修前Date退回UTC而把牆上時間當成UTC)', function() {
+        let cases = [
+            ['local', '2026-01-01T00:00:00'],
+            ['local', '2026-07-01T12:34:56.789'],
+            ['date', '2026-01-01T00:00:00Z'],
+            ['floating', '2026-01-01T00:00:00'],
+            ['dateonlyAccept', '2026-01-01'],
+        ]
+        let r = run('Foo/Bar', cases, [Date.UTC(2026, 0, 15), Date.UTC(2026, 6, 15)])
+        //前提: 主機時區名之可用與否依執行環境之ICU而定(本機Windows實測為'Etc/Unknown'而Date退回UTC); 依子行程回報之名稱是否為Intl所收定期望, 兩支皆斷言
+        let accepted = false
+        try {
+            new Intl.DateTimeFormat('en-US', { timeZone: r.zone })
+            accepted = typeof r.zone === 'string' && r.zone !== ''
+        }
+        catch (err) {}
+        if (!accepted) {
+            assert.deepStrictEqual(r.results.slice(0, 2), ['ERR', 'ERR'], `主機時區名[${r.zone}]不為Intl所收, 'local'須拒收`)
+        }
+        else {
+            //ICU退回可辨識之時區(如Linux上之/etc/localtime): 'local'依該時區換算——送出之瞬間以Intl於該時區格式化須即所給之牆上時間(獨立於被測碼之往返核對; 第866項外審neon F2: 不假設偏移為0)
+            let wallIn = (sent) => {
+                let ms = Date.parse(sent.replace(' ', 'T').replace(' +00:00', 'Z'))
+                let p = {}
+                for (let x of new Intl.DateTimeFormat('en-US', { timeZone: r.zone, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', fractionalSecondDigits: 3 }).formatToParts(ms)) {
+                    p[x.type] = x.value
+                }
+                return `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}:${p.second}.${p.fractionalSecond}`
+            }
+            assert.ok(r.results[0] !== 'ERR' && r.results[1] !== 'ERR', `主機時區名[${r.zone}]可用, 'local'不應拒收`)
+            assert.strictEqual(wallIn(r.results[0]), '2026-01-01T00:00:00.000')
+            assert.strictEqual(wallIn(r.results[1]), '2026-07-01T12:34:56.789')
+        }
+        assert.deepStrictEqual(r.results.slice(2), [u('2026-01-01 00:00'), f('2026-01-01T00:00:00'), 'OK'])
     })
 
 })

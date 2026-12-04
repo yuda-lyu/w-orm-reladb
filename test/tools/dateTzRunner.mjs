@@ -1,5 +1,6 @@
-//dateTzRunner, unit-datecal.test.mjs之子行程: 主機時區由父行程以env.TZ指定, 自stdin讀入{ probes, cases }, 於stdout回傳{ offsets, results }
+//dateTzRunner, unit-datecal.test.mjs之子行程: 主機時區由父行程以env.TZ指定, 自stdin讀入{ probes, cases }, 於stdout回傳{ offsets, zone, results }
 //  probes: 瞬間(毫秒)陣列, 回傳各瞬間之getTimezoneOffset(), 供父行程斷言時區確已生效
+//  zone: 子行程之Intl.DateTimeFormat().resolvedOptions().timeZone(cvFind之'local'所用之主機時區名, 第866項), 取得拋錯者為'THROW'
 //  cases: [kind, v]陣列; kind為
 //    'floating'       toFloating(v)(v為字串或毫秒), 回傳ISO字串或null
 //    'floatingEpoch'  toFloating(new Date(v))(v為毫秒), 回傳ISO字串或null
@@ -89,9 +90,20 @@ let run = ([kind, v]) => {
 }
 
 
+let hostZone = () => {
+    try {
+        return Intl.DateTimeFormat().resolvedOptions().timeZone
+    }
+    catch (err) {
+        return 'THROW'
+    }
+}
+
+
 let input = JSON.parse(fs.readFileSync(0, 'utf8'))
 let out = {
     offsets: input.probes.map((ms) => new Date(ms).getTimezoneOffset()),
+    zone: hostZone(),
     results: input.cases.map(run),
 }
 process.stdout.write(JSON.stringify(out))

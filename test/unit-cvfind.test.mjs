@@ -783,6 +783,124 @@ describe('cvFind 審計02', function() {
         assert.ok(at('Asia/Tokyo', '2026-01-01T00:00:00').indexOf('2025-12-31 15:00:00.000 +00:00') >= 0)
     })
 
+    //withHostZone, 暫時替換Intl.DateTimeFormat: 無參數呼叫(取主機時區名)者回傳resolvedOptions為rd之物件並計數, 有參數者(wsemi之time2msTZ建格式器)照用原建構子; 結束必還原
+    let withHostZone = (rd, fn) => {
+        let Orig = Intl.DateTimeFormat
+        let n = { calls: 0 }
+        let Fake = function(...a) {
+            if (a.length === 0) {
+                n.calls++
+                return { resolvedOptions: rd }
+            }
+            return new Orig(...a)
+        }
+        Intl.DateTimeFormat = Fake
+        try {
+            return fn(n)
+        }
+        finally {
+            Intl.DateTimeFormat = Orig
+        }
+    }
+
+    it('[R4 dateNoTz] \'local\': 主機時區名取自Intl.DateTimeFormat().resolvedOptions().timeZone, 取不到或不為Intl所收者拒收(第866項)', function() {
+        //對照: 名稱可用時依該名稱換算(與主機Date之時區無關, 證主機時區名確取自resolvedOptions)
+        withHostZone(() => ({ timeZone: 'Asia/Tokyo' }), () => {
+            assert.ok(LT.where({ d: '2026-01-01T00:00:00' }, { dateNoTz: 'local' }).indexOf('2025-12-31 15:00:00.000 +00:00') >= 0)
+        })
+        withTz('UTC', () => {
+            withHostZone(() => ({ timeZone: 'America/New_York' }), () => {
+                assert.ok(LT.where({ d: '2026-01-01T00:00:00' }, { dateNoTz: 'local' }).indexOf('2026-01-01 05:00:00.000 +00:00') >= 0)
+            })
+        })
+        //取不到: 拋錯、非字串、空字串; 不為Intl所收: 'Etc/Unknown'(ICU無法辨識主機之時區設定時之回報)、不存在之名稱
+        let bads = [
+            ['拋錯', () => {
+                throw new Error('x')
+            }],
+            ['undefined', () => ({})],
+            ['數值', () => ({ timeZone: 480 })],
+            ['空字串', () => ({ timeZone: '' })],
+            ['Etc/Unknown', () => ({ timeZone: 'Etc/Unknown' })],
+            ['不存在之名稱', () => ({ timeZone: 'Foo/Bar' })],
+        ]
+        for (let [lb, rd] of bads) {
+            withHostZone(rd, () => {
+                for (let s of ['2026-01-01T00:00:00', '2026-07-01 12:34:56.789']) {
+                    throwsMsg(() => cvFind({ d: s }, { ...LT.ctx, dateNoTz: 'local' }), '[date]')
+                    throwsMsg(() => cvFind({ d: { $in: ['2026-01-01T00:00:00Z', s] } }, { ...LT.ctx, dateNoTz: 'local' }), '[date]')
+                }
+                //帶時區之字串、Date、epoch與'floating'不受影響
+                assert.strictEqual(LT.where({ d: '2026-01-01T00:00:00Z' }, { dateNoTz: 'local' }), LT.where({ d: new Date(Date.UTC(2026, 0, 1)) }), lb)
+                assert.doesNotThrow(() => cvFind({ d: 0 }, { ...LT.ctx, dateNoTz: 'local' }), lb)
+                assert.doesNotThrow(() => cvFind({ d: '2026-01-01T00:00:00' }, { ...LT.ctx, dateNoTz: 'floating' }), lb)
+            })
+        }
+    })
+
+    it('[R4 dateNoTz] \'local\': 主機時區名每次轉譯取一次(不逐值重取), 非\'local\'者不取(第866項)', function() {
+        withHostZone(() => ({ timeZone: 'Asia/Tokyo' }), (n) => {
+            cvFind({ $or: [{ d: { $in: ['2026-01-01T00:00:00', '2026-01-02T00:00:00', '2026-01-03 00:00'] } }, { d: { $gt: '2026-02-01T00:00:00', $lt: '2026-03-01T00:00:00' } }] }, { ...LT.ctx, dateNoTz: 'local' })
+            assert.strictEqual(n.calls, 1, 'local: 一次轉譯取一次')
+            cvFind({ d: '2026-01-01T00:00:00' }, { dateNoTz: 'local' }) //未給attrs亦同
+            assert.strictEqual(n.calls, 2)
+            for (let dz of [undefined, 'floating']) {
+                cvFind({ d: '2026-01-01T00:00:00Z' }, { ...LT.ctx, dateNoTz: dz })
+            }
+            assert.strictEqual(n.calls, 2, '非local不取')
+        })
+    })
+
+    it('[R4 dateNoTz] \'local\': 呼叫端ctx自帶hostZone、attrIdx者不影響換算(內部欄位以主機時區名覆寫; 第866項外審neon F3)', function() {
+        withHostZone(() => ({ timeZone: 'Asia/Tokyo' }), () => {
+            let want = LT.where({ d: '2026-01-01T00:00:00' }, { dateNoTz: 'local' })
+            assert.ok(want.indexOf('2025-12-31 15:00:00.000 +00:00') >= 0, '前提: 主機時區名為Asia/Tokyo')
+            for (let hz of ['America/New_York', 'Etc/Unknown', 'UTC', null, 123]) {
+                assert.strictEqual(LT.where({ d: '2026-01-01T00:00:00' }, { dateNoTz: 'local', hostZone: hz }), want, `hostZone=${String(hz)}`)
+                assert.strictEqual(LT.where({ d: { $in: ['2026-01-01T00:00:00'] } }, { dateNoTz: 'local', hostZone: hz }), LT.where({ d: { $in: ['2026-01-01T00:00:00'] } }, { dateNoTz: 'local' }), `$in hostZone=${String(hz)}`)
+            }
+            //自帶attrIdx(空索引)者亦被覆寫: 結果同未帶者
+            assert.strictEqual(LT.where({ d: '2026-01-01T00:00:00' }, { dateNoTz: 'local', hostZone: 'America/New_York', attrIdx: { byCol: new Map() } }), want)
+        })
+    })
+
+    it('[R4 dateNoTz] \'local\': 48小時內轉換兩次而回原偏移之時區(合成), 無候選之牆鐘時刻拒收, 不當成重疊而回傳錯誤瞬間(第866項外審neon F1)', function() {
+        //Fake/TwoTrans: 2026-06-10T00:00Z起12小時為+02:00, 其餘+00:00(現行tzdata無此例; 驗time2msTZ之±1日候選前提不成立時之fail-closed)
+        //牆上00:00–02:00不存在(空窗); 牆上02:00–12:00只對應+02:00之瞬間(time2msTZ取不到該候選)
+        let T0 = Date.UTC(2026, 5, 10, 0, 0, 0)
+        let T1 = Date.UTC(2026, 5, 10, 12, 0, 0)
+        let Orig = Intl.DateTimeFormat
+        let utcF = new Orig('en-US', { timeZone: 'UTC', hourCycle: 'h23', era: 'short', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric' })
+        let Fake = function(...a) {
+            if (a.length === 0) {
+                return { resolvedOptions: () => ({ timeZone: 'Fake/TwoTrans' }) }
+            }
+            if (a[1] && a[1].timeZone === 'Fake/TwoTrans') {
+                return { formatToParts: (ms) => utcF.formatToParts(ms + (ms >= T0 && ms < T1 ? 7200000 : 0)) }
+            }
+            return new Orig(...a)
+        }
+        Intl.DateTimeFormat = Fake
+        try {
+            //空窗: 須拒收(修前回傳2026-06-10T01:00:00Z)
+            throwsMsg(() => cvFind({ d: '2026-06-10T01:00:00' }, { ...LT.ctx, dateNoTz: 'local' }), '[date]')
+            //存在之時刻(實為2026-06-10T03:00:00Z): 不得回傳錯誤之瞬間(修前回傳05:00:00Z); 取不到候選者拒收
+            let got = null
+            try {
+                got = LT.where({ d: '2026-06-10T05:00:00' }, { dateNoTz: 'local' })
+            }
+            catch (err) {
+                got = 'ERR'
+            }
+            assert.ok(got === 'ERR' || got.indexOf('2026-06-10 03:00:00.000 +00:00') >= 0, `不得為錯誤瞬間: ${got}`)
+            //對照: 轉換範圍外之時刻照常換算(+00:00)
+            assert.ok(LT.where({ d: '2026-06-12T05:00:00' }, { dateNoTz: 'local' }).indexOf('2026-06-12 05:00:00.000 +00:00') >= 0)
+        }
+        finally {
+            Intl.DateTimeFormat = Orig
+        }
+    })
+
     it('[R4 dateNoTz] \'local\': 曆法上或主機時區下不存在之時刻拒收, 夏令重疊取較早者', function() {
         let bads = [
             '2026-02-30T00:00:00', '2026-02-29T12:00:00', '2026-13-01T00:00:00', '2026-00-10T00:00:00', '2026-01-01T24:00:00', '2026-01-01T23:60:00',

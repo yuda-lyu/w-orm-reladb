@@ -53,6 +53,7 @@ import chkOrmData from 'wsemi/src/chkOrmData.mjs'
 import isday from 'wsemi/src/isday.mjs'
 import istime from 'wsemi/src/istime.mjs'
 import istimems from 'wsemi/src/istimems.mjs'
+import time2msTZ from 'wsemi/src/time2msTZ.mjs'
 import { ownErr, markOwnErr } from './ownErr.mjs'
 
 
@@ -150,34 +151,61 @@ let reIsoNoTz = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d+
 
 
 /**
- * 依主機時區解析無時區之ISO 8601日期時間字串為Date, 不合法(格式不符、曆法上不存在、主機時區下不存在)者回傳null
- * 註: 不用Date.parse, 因帶空白分隔等寫法屬實作定義; 以本地時間建構後逐欄回驗, 如2026-02-30、24:00:00、60秒、夏令跳過之時刻皆為null
- * 註: 小數秒取前三位(截斷至毫秒); 夏令重疊之時刻取較早者(Date之行為)
- * 註: 本函數為主機時區之換算(含主機時區下是否存在), wsemi之isday、istimems刻意不經主機時區(夏令跳過之時刻、整日跳過之日皆為有效), 無對應函數, 故保留本地回驗;
- * 年0–99因new Date(y,..)對映為19xx而回驗不符, 一律拒收(R4)
+ * 取主機時區之IANA名稱, 供ctx.dateNoTz為'local'時之換算(R4): 取自Intl.DateTimeFormat().resolvedOptions().timeZone(即執行環境之Date所用之時區; 執行期改設process.env.TZ者隨之), 由cvFind每次轉譯取一次
+ * 註: 取不到(Intl不可用或拋錯、名稱非非空字串)者回傳null, 由parseNoTzLocal拒收; 執行環境無法辨識主機之時區設定時(如TZ為Intl不認得之名稱或POSIX字串), Intl回報'Etc/Unknown',
+ * 其不為time2msTZ所收而亦拒收(第866項; 修前以new Date之本地分量換算, 此時Date退回UTC而把牆上時間當成UTC, 與主機之設定不符)
  *
  * @ignore
  */
-function parseNoTzLocal(s) {
+function hostTimeZone() {
+    try {
+        let z = Intl.DateTimeFormat().resolvedOptions().timeZone
+        return typeof z === 'string' &amp;&amp; z !== '' ? z : null
+    }
+    catch (err) {
+        return null
+    }
+}
+
+
+//time2msTZ之選項(載入時建立, 唯讀使用)
+let optTzReject = { disambiguation: 'reject' }
+let optTzEarlier = { disambiguation: 'earlier' }
+let optTzCompatible = { disambiguation: 'compatible' }
+let optTzLater = { disambiguation: 'later' }
+
+
+/**
+ * 依主機時區解析無時區之ISO 8601日期時間字串為Date, 不合法(格式不符、曆法上不存在、年0000–0099、主機時區下不存在、主機時區取不到、換算UTC後年份不在1–9999)者回傳null(R4)
+ * 註: 不用Date.parse, 因帶空白分隔等寫法屬實作定義; 本函數只以reIsoNoTz取欄位, 組成wsemi之time2msTZ所收之'YYYY-MM-DDTHH:mm:ss.SSS'(秒省略者補00, 小數秒取前三位截斷至毫秒並補零),
+ * 曆法判定(如2026-02-30、24:00:00、60秒皆為null)與主機時區之換算皆由time2msTZ(以Intl取時區偏移, 不經本機Date, 年份不對映為19xx; 第866項)
+ * 註: 主機時區下之空窗與重疊依R4: 空窗(不存在, 如夏令起始跳過之時刻、整日跳過之日)拒收, 重疊(出現兩次, 如夏令結束回撥之時刻)取較早者;
+ * time2msTZ之'reject'對兩者皆回null, 故先以'reject'取唯一者, 為null者再比'earlier'、'compatible'與'later': 重疊時'earlier'與'compatible'皆取較早者而相同、'later'取較晚者而不同,
+ * 空窗時'earlier'與'compatible'分以空窗後、空窗前之偏移解讀而不同, 故「earlier === compatible 且 !== later」即重疊而取較早者, 其餘(含無效)拒收
+ * 註: time2msTZ只取牆鐘前後各1日之偏移為候選(同Temporal), 前提為該範圍內至多一次偏移轉換; 48小時內轉換兩次而回原偏移之時區(現行tzdata於1840–2100年無此例, 外審neon實測),
+ * 其間之牆鐘時刻無候選而'earlier'、'compatible'、'later'三者相同, 須以'later'之比較拒收(fail-closed), 不得當成重疊而回傳錯誤之瞬間(第866項外審neon F1); 該情形下之重疊亦可能被當成唯一而取較晚者(time2msTZ之限制, 已知)
+ * 註: 年0000–0099拒收(R4④, 維持既有規則); 年份判定以所寫之牆上年, 換算後之UTC年另以inDateRange限1–9999
+ *
+ * @ignore
+ * @param {String} s 輸入字串
+ * @param {String|null} zone 輸入主機時區名(hostTimeZone之回傳), null為取不到
+ * @returns {Date|null} 回傳Date, 不合法者回傳null
+ */
+function parseNoTzLocal(s, zone) {
     let m = s.match(reIsoNoTz)
-    if (m === null) {
+    if (m === null || zone === null || Number(m[1]) &lt; 100) {
         return null
     }
-    let y = Number(m[1])
-    let mo = Number(m[2])
-    let d = Number(m[3])
-    let h = Number(m[4])
-    let mi = Number(m[5])
-    let sec = m[6] === undefined ? 0 : Number(m[6])
-    let ms = m[7] === undefined ? 0 : Number(`${m[7]}00`.slice(0, 3))
-    let t = new Date(y, mo - 1, d, h, mi, sec, ms)
-    if (t.getFullYear() !== y || t.getMonth() !== mo - 1 || t.getDate() !== d || t.getHours() !== h || t.getMinutes() !== mi || t.getSeconds() !== sec || t.getMilliseconds() !== ms) {
-        return null
+    let w = `${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6] === undefined ? '00' : m[6]}.${m[7] === undefined ? '000' : `${m[7]}00`.slice(0, 3)}`
+    let ms = time2msTZ(w, zone, optTzReject)
+    if (ms === null) {
+        let e = time2msTZ(w, zone, optTzEarlier)
+        ms = e !== null &amp;&amp; e === time2msTZ(w, zone, optTzCompatible) &amp;&amp; e !== time2msTZ(w, zone, optTzLater) ? e : null
     }
-    if (!inDateRange(t.getTime())) {
-        return null //本地時間通過回驗, 但換算UTC後年份超出1–9999(如負偏移時區之9999-12-31晚間)
+    if (ms === null || !inDateRange(ms)) {
+        return null //含牆上時間合法而換算UTC後年份超出1–9999者(如負偏移時區之9999-12-31晚間)
     }
-    return t
+    return new Date(ms)
 }
 
 
@@ -1029,12 +1057,12 @@ function chkWf(data, pk, withData, strictPk = false) {
  * 形狀層(cvOrmFind)已保證僅此類值到達, 此處保留型別檢核作為fail-closed之防線(日後上游放寬時不得靜默放行)
  * 註: 主鍵欄(pk為true)之字串類、整數類與其他數值類以normPk正規化後回傳(如字串類主鍵欄之123即'123'), 無效或型別不符者拒收,
  * 令select與delAll對主鍵之認定與selectByPk、del等主鍵函數一致; 非主鍵欄不轉型
- * 註: kind為date且呼叫端以ctx.dateNoTz明示'local'(dateNoTz為'local')時, 無時區日期時間字串依主機時區轉為Date回傳(見parseNoTzLocal), 其餘值照舊判定
+ * 註: kind為date且呼叫端以ctx.dateNoTz明示'local'(dateNoTz為'local')時, 無時區日期時間字串依主機時區(zone, 由cvFind每次轉譯取一次)轉為Date回傳(見parseNoTzLocal), 其餘值照舊判定
  * 註: kind為date且dateNoTz為'floating'時, 字串、Date、epoch一律經toFloating換算為浮動時間之Date回傳(見toFloating), 不符者拒收(R14)
  *
  * @ignore
  */
-function chkScalar(v, path, kind = 'any', scale = null, pk = false, dateNoTz = undefined) {
+function chkScalar(v, path, kind = 'any', scale = null, pk = false, dateNoTz = undefined, zone = null) {
     if (v === null) {
         return v
     }
@@ -1068,7 +1096,7 @@ function chkScalar(v, path, kind = 'any', scale = null, pk = false, dateNoTz = u
     }
     if (kind === 'date' &amp;&amp; dateNoTz === 'local' &amp;&amp; typeof v === 'string') {
         //呼叫端明示之無時區日期時間字串: 依主機時區解析並以Date送出, 與直接給Date同義; 不符者續由isKindOk判定(帶時區者照舊)
-        let t = parseNoTzLocal(v)
+        let t = parseNoTzLocal(v, zone)
         if (t !== null) {
             return t
         }
@@ -1091,13 +1119,13 @@ function chkScalar(v, path, kind = 'any', scale = null, pk = false, dateNoTz = u
  *
  * @ignore
  */
-function cvIn(field, arr, path, neg, kind, scale, pk, dateNoTz) {
+function cvIn(field, arr, path, neg, kind, scale, pk, dateNoTz, zone) {
     let vs = []
     for (let i = 0; i &lt; arr.length; i++) {
         if (arr[i] === null) {
             err('null is not allowed here', `${path}[${i}]`)
         }
-        vs.push(chkScalar(arr[i], `${path}[${i}]`, kind, scale, pk, dateNoTz))
+        vs.push(chkScalar(arr[i], `${path}[${i}]`, kind, scale, pk, dateNoTz, zone))
     }
     if (!neg) {
         if (vs.length === 0) {
@@ -1126,10 +1154,11 @@ function cvField(field, v, path, ctx) {
     let scale = an === null ? null : getColScale(ctx.attrs, an)
     let pk = ctx.pk !== undefined &amp;&amp; an === ctx.pk //主鍵欄之純量依normPk正規化(R8)
     let dateNoTz = ctx.dateNoTz
+    let zone = dateNoTz === 'local' ? ctx.hostZone : null //主機時區名, 由cvFind每次轉譯取一次(內部欄位hostZone, 見cvFind)
 
     //欄位直給(等值)
     if (v === null || typeof v !== 'object' || v instanceof Date) {
-        return [{ [field]: chkScalar(v, path, kind, scale, pk, dateNoTz) }]
+        return [{ [field]: chkScalar(v, path, kind, scale, pk, dateNoTz, zone) }]
     }
 
     //運算子物件
@@ -1143,11 +1172,11 @@ function cvField(field, v, path, ctx) {
             if (!Array.isArray(x)) {
                 err(`${k} must be an array`, kp)
             }
-            cs.push(cvIn(field, x, kp, k === '$nin', kind, scale, pk, dateNoTz))
+            cs.push(cvIn(field, x, kp, k === '$nin', kind, scale, pk, dateNoTz, zone))
         }
         else if (Object.prototype.hasOwnProperty.call(mCmp, k)) {
             //同欄之比較運算子併入同一欄位物件, 以AND結合
-            simple[mCmp[k]] = chkScalar(x, kp, kind, scale, pk, dateNoTz)
+            simple[mCmp[k]] = chkScalar(x, kp, kind, scale, pk, dateNoTz, zone)
             nSimple++
         }
         else {
@@ -1268,7 +1297,7 @@ function chkFindShape(find) {
  * @param {Object} [ctx.attrs] 輸入執行where之model之rawAttributes, 供欄名解析(嚴格鍵: 鍵須與屬性名或資料庫欄名完全相符, 其餘拒收)、依欄位型別檢核純量與取得實際欄名; 未給時不解析鍵、不檢型別而交資料庫(見CLAUDE_rulebook.md之R4)
  * @param {String} [ctx.dialect] 已不使用(原供判定sqlite之LOWER僅折疊ASCII), 保留接受以相容既有呼叫端
  * @param {String} [ctx.pk] 輸入主鍵欄位名, 該欄之純量條件值依normPk正規化(如字串類主鍵欄之123即'123'), 未給時不正規化
- * @param {String} [ctx.dateNoTz] 輸入無時區日期時間字串之處置, 僅接受undefined(預設, 無時區者拒收)、'local'(依主機時區解析, 與以本地時間分量建構之Date同義)或'floating'(浮動時間: 牆上時間分量作為UTC瞬間, 見toFloating), 其餘值拋錯; 僅作用於DATE欄, 供Jet等無時區後端之呼叫端明示啟用; 'local'於負偏移時區與夏令時區有已知缺陷(見README), 此類後端請用'floating', 且數據側須同樣經toFloating
+ * @param {String} [ctx.dateNoTz] 輸入無時區日期時間字串之處置, 僅接受undefined(預設, 無時區者拒收)、'local'(依主機時區解析, 與以本地時間分量建構之Date同義; 主機時區名取自Intl.DateTimeFormat().resolvedOptions().timeZone, 取不到或不為Intl所收(如'Etc/Unknown')者拒收; 主機時區下不存在之時刻拒收、出現兩次者取較早者)或'floating'(浮動時間: 牆上時間分量作為UTC瞬間, 見toFloating), 其餘值拋錯; 僅作用於DATE欄, 供Jet等無時區後端之呼叫端明示啟用; 'local'於負偏移時區與夏令時區有已知缺陷(見README), 此類後端請用'floating', 且數據側須同樣經toFloating
  * @returns {Object} 回傳sequelize之where物件, 條件不合法時拋出錯誤
  */
 function cvFind(find, ctx) {
@@ -1291,8 +1320,12 @@ function cvFind(find, ctx) {
         chkAttrs(ctx.attrs)
     }
 
-    //attrs之索引每次轉譯只建一次(內部欄位attrIdx, 不屬ctx之介面)
-    return cvDoc(fd, 'find', ctx &amp;&amp; ctx.attrs ? { ...ctx, attrIdx: buildAttrIdx(ctx.attrs) } : ctx)
+    //內部欄位(不屬ctx之介面), 每次轉譯只取一次: attrIdx為attrs之索引; hostZone為主機時區名(dateNoTz為'local'時, 見hostTimeZone, 第866項)
+    let local = !!ctx &amp;&amp; ctx.dateNoTz === 'local'
+    if (ctx &amp;&amp; (ctx.attrs || local)) {
+        return cvDoc(fd, 'find', { ...ctx, attrIdx: ctx.attrs ? buildAttrIdx(ctx.attrs) : undefined, hostZone: local ? hostTimeZone() : null })
+    }
+    return cvDoc(fd, 'find', ctx)
 }
 
 
@@ -1312,7 +1345,7 @@ export default cvFind
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Fri Dec 04 2026 04:27:30 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Fri Dec 04 2026 10:22:28 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>
