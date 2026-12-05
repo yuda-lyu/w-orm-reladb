@@ -1,5 +1,6 @@
 import fs from 'fs'
 import assert from 'assert'
+import strCompareForVersion from 'wsemi/src/strCompareForVersion.mjs'
 import getSqlStmt from '../src/getSqlStmt.mjs'
 import mergeOptLog from '../src/mergeOptLog.mjs'
 import { ownErr, markOwnErr, isOwnErr } from '../src/ownErr.mjs'
@@ -58,7 +59,11 @@ describe('原始碼盤點(R17、R-DIAG-01)', function() {
         assert.ok(fs.readFileSync('./src/genModelsByTabs.mjs', 'utf8').indexOf('import getDiag from \'wsemi/src/getDiag.mjs\'') >= 0)
         let v = JSON.parse(fs.readFileSync('./node_modules/wsemi/package.json', 'utf8')).version.split('.').map(Number)
         assert.ok(v[0] > 1 || (v[0] === 1 && (v[1] > 9 || (v[1] === 9 && v[2] >= 31))), `wsemi版本須≥1.9.31: ${v.join('.')}`)
-        assert.ok(/"wsemi": "\^1\.9\.(3[1-9]|[4-9]\d)/.test(fs.readFileSync('./package.json', 'utf8')), 'package.json之wsemi依賴下限須≥1.9.31')
+        //R17-8依賴下限: 宣告去^、~、>=後之x.y.z逐段以數值比較(各段位數不限); 其他寫法(*、git網址、組合範圍等)取不出下限, 判為失敗(low[1]必為x.y.z, 比較結果不會是null)
+        let rng = JSON.parse(fs.readFileSync('./package.json', 'utf8')).dependencies.wsemi
+        let low = /^(?:\^|~|>=)?(\d+\.\d+\.\d+)$/.exec(rng)
+        assert.ok(low !== null, `package.json之wsemi宣告取不出下限版本: ${rng}`)
+        assert.ok(strCompareForVersion(low[1], '1.9.31') >= 0, `package.json之wsemi依賴下限須≥1.9.31: ${rng}`)
     })
 
     it('diag之label皆為固定詞彙(字串字面值, 屬LABELS); 不帶舊參數bare/method(至多3個引數); genModelsByDB之label經固定對照表', function() {
