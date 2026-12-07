@@ -8,564 +8,23 @@ An operator for relational database in nodejs.
 [![npm download](https://img.shields.io/npm/dm/w-orm-reladb.svg)](https://npmjs.org/package/w-orm-reladb) 
 [![jsdelivr download](https://img.shields.io/jsdelivr/npm/hm/w-orm-reladb.svg)](https://www.jsdelivr.com/package/npm/w-orm-reladb)
 
-## Documentation
-To view documentation or get support, visit [docs](https://yuda-lyu.github.io/w-orm-reladb/WOrm.html).
-
-### `insert` with `option.returnList`
-
-An aggregate count answers "how many rows were new", but not **which ones** — and the latter is what deduplication actually needs, when only new rows should trigger an expensive downstream action. Setting `returnList` hands back the per row verdict that `insert` already computes internally:
-
-```alias
-let rs = await w.insert(data, { returnList: true })
-// => [ { n: 1, nInserted: 1, ok: 1 }, { n: 1, nInserted: 0, ok: 1 }, ... ]
-let fresh = data.filter((v, k) => rs[k].nInserted === 1)
-```
-
-The returned array is the same length as the input and in the same order. Each element carries `n: 1` and `ok: 1` — any failure in `insert` is a batch level error and rejects, so a per row element never reports a failure. `rs.filter(v => v.nInserted === 1).length` equals the `nInserted` of the default aggregate form, and invalid input returns `[]` instead of the aggregate empty result.
-
-The switch is static: the shape is decided solely by the value you write at the call site, never by the data or by what happened at run time. Treat the two values as two separate contracts and do not share result handling code between call sites that use different ones.
-
-### `insert` and `insertBulk`
-
-Both write rows that do not yet exist, and both return `{ n, nInserted, ok }`. They differ in what happens on a conflict, so `insertBulk` is **not** a faster `insert`:
-
-| Situation | `insert` | `insertBulk` |
-|---|---|---|
-| Primary key already exists | that row is skipped, the batch still returns `ok: 1` | the whole call **rejects, and not a single row is written** |
-| Duplicate primary keys inside one batch | only the first one counts toward `nInserted` | treated as a conflict, the whole call rejects |
-| `nInserted` | rows actually inserted, `0 ≤ nInserted ≤ n` | equals `n` whenever the call succeeds |
-| Use it for | ordinary writes against a table that may already hold data | bulk import where no conflict is expected |
-
-With no conflict the two are indistinguishable, so you may swap them under that assumption — and if the assumption is wrong, `insertBulk` tells you by rejecting rather than silently skipping.
-
-`insertBulk` is considerably faster here, because `insert` has to write row by row to report an exact `nInserted` (measured on this machine, Windows 11 / Node 24 / sequelize 6):
-
-| Rows | sqlite `insert` → `insertBulk` | mssql `insert` → `insertBulk` |
-|---|---|---|
-| 1000 | 5549 ms → 25 ms (226x) | 6802 ms → 190 ms (36x) |
-| 5000 | 29825 ms → 50 ms (592x) | 44116 ms → 489 ms (90x) |
-
-The all-or-nothing guarantee is provided by a transaction, not by the batch statement alone: mssql splits a large batch into several statements because of its bind parameter limit, so without one an interrupted batch would leave earlier rows behind. When you pass `option.transaction`, a SAVEPOINT is used instead, so a failure rolls back only this call and leaves the rest of your transaction untouched.
-
-### Closed instances
-
-`init()` hands you an instance you can share across calls through `option.instance`, and `instance.close()` ends it. Once closed, **every function rejects immediately** with a message naming the closed state — including `selectByPk`, which does not fall back to its usual `null`. This matters because a closed instance and "no such row" would otherwise look identical, and a deduplication caller reading that as "not present yet" would re-run the whole batch downstream. Do not keep using an instance after closing it; call `init()` again for a new one.
-
-Note also that a plain call made without `option.instance` opens and closes its own connection, so it ends any instance you are holding. Do not mix the two styles against the same `WOrmReladb` object.
-
-### Condition (`find`) whitelist for `select` and `delAll`
-
-`select(find)` and `delAll(find)` accept the same series wide whitelist (shared with the other `w-orm-*` packages through `cvOrmFind` of `wsemi`) and translate it through one function, so **the rows `delAll` deletes are exactly the rows `select` returns** for the same `find`. Anything outside the whitelist **rejects as a whole** (and emits `error`) before the model files are loaded and before a connection is made or any SQL is sent: nothing is ignored, reinterpreted or deleted. The error message is `invalid find: <reason> at [<path>]`; the shared whitelist check never echoes the offending value (the column type check described below may quote it).
-
-| Form | Meaning |
-|---|---|
-| `find` omitted, `undefined` or `{}` | all rows (for `delAll`: **every row is deleted**, see below) |
-| `{ col: value }` | equality; several columns are combined with AND; the value is a string (no NUL, no lone surrogate), a finite number, a boolean, a valid `Date`, or `null` (`IS NULL`) |
-| `$eq` `$ne` `$gt` `$gte` `$lt` `$lte` | comparison with a scalar (`null` only for `$eq` / `$ne`); several operators on one column are combined with AND |
-| `$in` `$nin` | an array of scalars (no `null`); `$in: []` matches nothing, `$nin: []` rejects |
-| `$and` `$or` | a non empty array of non empty condition objects, **at most 999 items** (SQLite fails at 1000 flat items; 999 is the shared limit for the packages running on SQLite) |
-
-Limits: nesting depth 32, `$in` / `$nin` at most 10000 values, at most 100000 nodes, column names of 1 to 128 characters matching `^[\p{L}_][\p{L}\p{M}\p{N}_]*$` (so no dots, quotes, hyphens, spaces or a leading `$`).
-
-Everything else rejects, among them: a `find` that is not a plain condition object (`null`, an array, a string, a number, a boolean, a function, a `Date`, a `RegExp`, a `Map`, a class instance …, which are **never** treated as `{}`), `$not` `$nor` `$regex` `$options` `$exists` `$where` `$expr` `$like` `$ilike` and any other operator, `$and` / `$or` inside a column, sequelize `Op` symbols, a `RegExp` value, an array as a column value (write `$in`), `undefined`, functions, symbols, `BigInt`, `Buffer`, `NaN`, `±Infinity` and invalid `Date` values, symbol keys, getters and non enumerable keys, sparse arrays or arrays with extra properties, empty operator objects, empty `$and` / `$or` or a `{}` inside them.
-
-On top of the whitelist this package checks, and rejects what cannot be translated with its meaning intact: values that do not fit the column type (for example `'abc'` or `'1e3'` against an integer column, a decimal string with more fractional digits than the column's scale, a date string without a time zone such as `'2020-01-01'` — use a `Date`, an epoch number or `'2020-01-01T00:00:00Z'` — or an integer beyond `Number.MAX_SAFE_INTEGER`, which should be passed as a decimal string instead) and column names that the model does not list (see below).
-
-Differences from MongoDB you should know: `NULL` follows SQL three valued logic, so `$ne` and `$nin` do not match rows whose column is `NULL`. To say it explicitly use the portable forms (they return the same rows on every `w-orm-*` package): leave `NULL` out with `{ $and: [{ f: { $ne: null } }, { f: { $ne: x } }] }`, or keep it with `{ $or: [{ f: null }, { f: { $ne: x } }] }`. Equality and comparison of strings follow the database collation (sqlite compares binary and is case sensitive, the default collation of mssql is case insensitive), and there is no pattern matching: to search for a substring, `select` and filter in memory.
-
-**`delAll` needs care.** `delAll()`, `delAll(undefined)` and `delAll({})` delete every row without asking; only a condition makes it a partial delete. Use it sparingly and prefer `del` for single rows; a `find` that is not a condition object rejects instead of deleting everything. Check what a condition matches with `select(find)` first. If the condition comes from a variable that may be `undefined`, `null` or an empty array, decide that yourself before calling: `undefined` values and `$nin: []` reject (they are never ignored), `$in: []` matches nothing.
-
-Column names in a `find` must match the model exactly: the attribute name, or the database column name (`field`) of exactly one attribute. Any other spelling is rejected with `unknown column name`: a different letter case, full width forms, a column the model does not list (sqlite's hidden `rowid` included) or a virtual attribute. Databases resolve identifiers with their own collation rules (the default collation of mssql treats `id`, `ID`, `ＩＤ`, `id ` and `ɪd` as the same column) and the ORM rewrites names before they reach the database, so a spelling that is not an exact match could slip past the type checks above (`{ VALUE: { $lt: 'abc' } }` used to delete every non `NULL` row on sqlite); the error message suggests the closest name. Names that the ORM rewrites or re-interprets are rejected with `unsupported column name`: names outside the grammar above, names that are members of `Object.prototype` (such as `constructor`, `valueOf`), an attribute whose `field` is set but is not a string, or whose database column name is empty, contains quote characters, brackets or dots, or starts and ends with `$`; an attribute whose column is also the name of another attribute, and an attribute that shares its column with an attribute defined later (only the last one defined of a shared column is accepted), are rejected as `ambiguous column name`, because the ORM would serialize the value with the type of the other attribute, or the type of the column is decided by another one. The `attrs` you hand to `cvFind` must be the `rawAttributes` of the model that runs the query (a plain object without symbol keys and with enumerable keys only), otherwise `cvFind` throws `invalid ctx`. `delAll` is also refused for a model whose `defaultScope` has `limit`, `offset`, `group`, `having`, a non-empty `include`, or a `where` that uses `Op.and` (`select` and `delete` would not touch the same rows). The model must therefore list every column you query (a model generated by `genModelsByTabs` does). A name that matches nothing is rejected before the database is reached, an empty `$in` included (`delAll({ misspelled: { $in: [] } })` rejects instead of matching nothing silently). A `DATE` value (a `Date`, an epoch number, truncated to whole milliseconds, or an ISO string with a time zone) must fall in the years 1 to 9999 (UTC) and is always sent as a `Date`.
-
-A primary key value whose type does not fit the primary key column (for example `'abc'` or `12.4` for an integer key; a number for a string key is converted to its string form instead) is an invalid key: `selectByPk` returns `null`, `del` reports that row with `ok: 0`, and `insert`, `insertBulk` and `save` reject without writing anything. A string key with a lone surrogate or a NUL is refused as well, with a different outcome for `save` (that row only gets `ok: 0`), see "Well formed strings" below.
-
-Model files are only read, never rewritten; an `id` column that lacks `primaryKey: true` is treated as the primary key in memory.
-
-### Breaking changes: condition whitelist
-
-The condition syntax was cut down to the whitelist above (series wide, issue "condition whitelist"). The "before" column is what the previous release (1.1.9) did, checked by running it on sqlite against six rows; there is no transition period.
-
-| `find` | before (1.1.9) | now |
-|---|---|---|
-| `null`, `[]`, `[{ id: 'a' }]`, a string, a number, `true`, a function, a `BigInt`, a `Symbol`, a `Proxy` around `{}` as the whole `find` | `select` returned **every row** and `delAll` **deleted every row** (treated as `{}`) | rejects: `invalid find: condition must be a plain object …` (a `Proxy` around `{}`: `an empty find must be an ordinary object`) |
-| `$not`, `$nor`, `$exists` | supported | rejects (`unsupported operator`); express it with `$ne` / `$nin` / `$and` / `$or` (see the portable forms above) |
-| `$regex` with `$options`, a `RegExp` value | literal substring match through `LIKE` | rejects; `select` and filter in memory |
-| an array as a column value, `{ col: [1, 2] }` | treated as `$in` (a `null` inside included) | rejects: `array value is not supported, use $in`; write `{ col: { $in: [1, 2] } }` |
-| sequelize `Op` symbols as keys (`Op.or`, `Op.in`, `Op.between`, `Op.like`, `Op.and`, `Op.not` …) | accepted | rejects: `symbol key is not allowed` |
-| `null` inside `$in` | accepted (`IN (…) OR IS NULL`) | rejects; use `{ $or: [{ col: null }, { col: { $in: […] } }] }` |
-| `null` inside `$nin` | accepted (`NOT IN (…) AND IS NOT NULL`) | rejects; drop the `null`: `{ col: { $nin: […] } }` already skips `NULL` rows (SQL three valued logic); for `$nin: [null]` alone use `{ col: { $ne: null } }` |
-| `$nin: []` | matched **every row** (`delAll` deleted all) | rejects |
-| `$and: [{}]`, `$or: [{}]` | matched **every row** | rejects: `empty condition` |
-| a getter or non enumerable property, an array with extra properties, a string with a lone surrogate | accepted (the getter was called) | rejects |
-| a `Buffer` value on a column the model does not classify (for example `BLOB`) | accepted (`= X'…'`) | rejects: `unsupported value type` |
-| a string containing NUL | database error | rejects |
-| `$and` / `$or` with 999 items | `select` failed on sqlite with `Expression tree is too large` while `delAll` went through | accepted (the translation turns long lists, and columns listed side by side, into balanced trees, so nesting and length do not add up to the database limits), the limit is 999 items |
-| `$and` / `$or` with more than 999 items | database error on sqlite | rejects before the database is reached |
-| `$in` / `$nin` with more than 10000 values | accepted | rejects |
-| a chain of 32 nested `$and` levels | rejects (`find is too deep`) | accepted (the limit is 32 levels) |
-| a column name outside `^[\p{L}_][\p{L}\p{M}\p{N}_]*$` (for example `p$x`) | accepted when the model listed that column | rejects: `unsupported column name` |
-| the same object repeated so that the condition expands exponentially | database error or the process ran out of memory | rejects: `condition is too large` |
-
-Known limit of `mssql`: SQL Server compiles a long chain of `<>` conditions on the same column in more than linear time (measured on SQL Server 2022: 998 conditions in a statement take well under a second, 1500 take about 2.4 s, 3000 about 10 s, 3992 about 25 s). The translation does not change this (a `$nin` list is expanded by SQL Server into the same chain), and the default `requestTimeout` of 15 s of the driver is reached at about 2800 conditions of that kind in one statement. Split such a condition into several calls of at most about a thousand conditions per statement.
-
-`select(null, connState)` and `delAll(null)` style calls must become `select({}, connState)` / `delAll({})` (or no argument). The options `ctx.escape` and `ctx.dialect` of `cvFind` are no longer used (they were only needed by `$regex`) and are ignored.
-
-### Dates on write: years 1 to 9999
-
-`insert`, `insertBulk` and `save` **reject** a `DATE` or `DATEONLY` value that is not a valid time in the years 1 to 9999, on every dialect. Why: sqlite stores a date as text (`'2026-01-01 00:00:00.000 +00:00'`), and a year outside the range gives text that does not sort like the time it stands for. `new Date(8.64e15)`, the usual "never expires" sentinel, is stored as `'275760-09-13 …'`, which sorts *before* `'3000-…'`, so `delAll({ d: { $lt: someDate } })` deleted it and `$gt` missed it. mssql (`datetimeoffset`, `date`) only covers years 1 to 9999 anyway and fails in the database; this package now refuses before sending, so both dialects behave the same.
-
-| Column | The value is checked as | Rejected examples | Accepted examples |
-|---|---|---|---|
-| `DATE` | the time it stands for (a `Date`, an epoch number, a date string, whatever `new Date(value)` accepts), by its UTC year | `new Date(8.64e15)`, `new Date(-8.64e15)`, `new Date('+010000-01-01T00:00:00Z')`, `'0000-12-31T23:59:59.999Z'`, `8.64e15` | `new Date('0001-01-01T00:00:00.000Z')`, `new Date('9999-12-31T23:59:59.999Z')`, `null` |
-| `DATEONLY` | the `YYYY-MM-DD` text that is actually stored (the calendar year of the host time zone for a `Date`) | the same values as above, `'+010000-01-01'`, `'0000-12-31'` | `'0001-01-01'`, `'9999-12-31'`, `'2026-06-15'` |
-
-The whole call rejects (`save` too: it does not turn this into a per row `ok: 0`) and **nothing is written**, even for the valid rows of the same batch. The error is emitted once as the `error` event before the promise rejects, and no `change` event is emitted. The message never quotes the value, it names the position and the column of the first offender (in the order the model lists its attributes):
-
-```alias
-invalid data: date is not a valid time in years 1-9999 at [data[1].expireAt]
-```
-
-For a "never expires" marker write `null` (the usual choice, and `{ expireAt: null }` is queryable), or `new Date('9999-12-31T23:59:59.999Z')`.
-
-A value that is not a valid time at all is rejected the same way: `new Date(NaN)`, `NaN`, `Infinity`, `''`, `false`, `'garbage'`, an epoch beyond ±8.64e15, a `BigInt` or a `Symbol` (only `0`, the epoch, is a valid falsy value). sqlite would store the text `Invalid date`, which sorts after every year, so `$gt` and `delAll` would match it by mistake, and mssql fails in the database. Objects that sequelize converts more than once (`Date` subclasses, `new Number(…)`, arrays, objects with their own `valueOf` / `toString`) are evaluated once and replaced in the copy of your data by the checked value, so what is checked is exactly what is stored. `Sequelize.fn` / `literal` / `col` values are SQL expressions you chose and are not checked. Only the value given for the attribute is checked: a custom `set` function of the model that rewrites it afterwards is not.
-
-**Rows written before this version are not migrated or read differently.** A row that already holds an out of range date (sqlite text such as `275760-09-13 …`, `-271821-…`, `10000-…`, `0000-…`) still sorts wrongly: conditions on that column can match it by mistake or miss it, and `delAll` follows the same comparison. Clean it up yourself, for example by reading the rows without a date condition and writing `null` (or the 9999 value above) over the stored text:
-
-```alias
-let rows = await w.select({})
-// sqlite returns the stored text; a well formed date starts with a 4 digit year from 0001
-let bad = rows.filter((v) => typeof v.expireAt === 'string' && (!/^\d{4}-/.test(v.expireAt) || v.expireAt.startsWith('0000-')))
-await w.save(bad.map((v) => ({ id: v.id, expireAt: null })))
-```
-
-### Breaking changes: dates on write
-
-Checked by running the previous release (1.1.10) on sqlite.
-
-| Written value (`DATE` / `DATEONLY` column) | before (1.1.10) | now |
-|---|---|---|
-| `new Date(8.64e15)`, `new Date(-8.64e15)`, `8.64e15`, `-8.64e15`, `'+010000-01-01T00:00:00Z'`, `'0000-12-31T23:59:59.999Z'` | stored as the text `275760-09-13 …`, `-271821-04-20 …`, `10000-01-01 …`, `0000-12-31 …` (in a `DATEONLY` column `275760-09-13`, `Invalid date`, `10000-01-01`, `0000-12-31`) | `insert` / `insertBulk` / `save` reject as a whole (`invalid data: date is not a valid time in years 1-9999 at [data[i].column]`), nothing is written |
-| the same values on mssql | the database failed the conversion (`Conversion failed when converting date and/or time from character string.`): `insert` rejected but kept the valid rows before the offender, `insertBulk` rejected and wrote nothing, `save` resolved with `ok: 0` for that row and wrote the others | rejected before sending as a whole, nothing is written, with the same message |
-| years 1 to 9999 (`0001-01-01T00:00:00.000Z` … `9999-12-31T23:59:59.999Z`) | stored | stored (unchanged) |
-| `new Date(NaN)`, `NaN`, `''`, `false`, `'garbage'`, `1e16`, a `BigInt`, a `Symbol` | sqlite: stored as the text `Invalid date` (it sorts after every year); mssql: the database failed the conversion | rejected as a whole, nothing is written (`0`, the epoch, stays valid) |
-
-`inDateRange` and `genDateChecker` are new exports of `src/cvFind.mjs`; the condition side (`select` / `delAll`) and the write side use the same range test.
-
-### `defaultScope` of a model: always combined with AND
-
-A model may carry a `defaultScope` (`{ defaultScope: { where: … } }` in its definition). The `where` of the scope is combined with AND with every condition this package sends to the database: the `find` of `select` and `delAll` (`scope AND find`), and the primary key condition of `selectByPk`, `del` and `save`. Only the `where` is covered: `insert`, `insertBulk` and `save` do not check the rows you write against the scope, and the other scope options (`limit`, `offset`, `group`, `having`, `include`) are applied by `select` and `selectByPk` only, while `del` and `delAll` ignore them (`delAll` refuses such a model, see below).
-
-sequelize merges the two `where` objects by `Object.assign` by default, so a key of your `find` replaced the same key of the scope, and a scope written as `Sequelize.literal(…)` or `Sequelize.where(…)` was **dropped completely**: `select` returned rows outside the scope and `delAll` deleted them. This package now creates its Sequelize instance with `define: { whereMergeStrategy: 'and' }` and sets the same strategy on the model it imports (a model that declares `whereMergeStrategy: 'overwrite'` in its own options would otherwise override the instance default; it is switched to `'and'` after the import), so the scope and the condition are always joined with AND, for every kind of scope `where`: plain keys, `Op.or`, `Op.and`, `Sequelize.literal` and `Sequelize.where`. `delAll` stays refused for a model whose `defaultScope` has `limit`, `offset`, `group`, `having` or a non-empty `include` (`select` and the delete would not touch the same rows), and, kept as it was, for a `where` that uses `Op.and` (with the AND merge described here `select` and the delete now do touch the same rows for that case; the refusal is kept for compatibility, and its message still carries the older wording).
-
-| Model `defaultScope.where` | before (1.1.13) | now |
-|---|---|---|
-| plain keys (`{ g: 'A' }`), `Op.or` | combined with AND (the condition built by this package has `Op.and` on top, so no key of the scope was replaced) | unchanged |
-| `Sequelize.literal(…)`, `Sequelize.where(…)` | the scope was ignored: `select` returned every row matching the `find`, `delAll` deleted rows outside the scope (also `selectByPk` and `del`) | combined with AND |
-| `Op.and` | `select` ignored the scope (`delAll` was refused) | `select` applies the scope (`delAll` is still refused) |
-| any scope, `save` of a primary key that already exists **outside** the scope | with `Sequelize.literal` / `Sequelize.where` the scope was ignored and the row was updated (`nModified: 1`); with the other scopes it failed | fails for every kind of scope: the pre-read does not see the row, `save` turns to an insert, the insert hits the existing key and the call ends with `ok: 0` and `can not save data[i].<pk> in 3 tries`; the row is not touched (with `autoInsert: false` it reports `nModified: 0`) |
-
-### Date conditions without a time zone: `ctx.dateNoTz` (`'local'`, `'floating'`) and `toFloating`
-
-This is for packages that sit on top of `cvFind` (`w-orm-mdb` does); `select` and `delAll` of this package never set it, so they keep rejecting a date string without a time zone. `cvFind(find, { attrs, dateNoTz })` accepts `undefined` (default), `'local'` or `'floating'`; anything else throws `invalid ctx: dateNoTz must be 'local', 'floating' or undefined, got [x]`.
-
-- `'local'` reads a string without a time zone (`2026-01-01T00:00:00`, or with a single space) in the **host time zone** and rejects the years 1 to 99 (kept from the time it was built on JavaScript's `new Date(y, …)`, which maps them to 1900 to 1999). The host time zone is the name `Intl.DateTimeFormat().resolvedOptions().timeZone` gives, read once per call of `cvFind`, and the conversion is `time2msTZ` of `wsemi`: a time that does not exist there (the hour skipped when daylight saving time starts, a skipped day) is rejected, a time that happens twice (when daylight saving time ends) takes the earlier one, and when the host time zone has no usable name (`Intl` reports `Etc/Unknown` when it does not recognise the `TZ` setting) every such string is rejected (see the breaking change below). It has a known defect for backends that keep wall clock times without any time zone (such as Jet): in a time zone behind UTC (the Americas, for instance) the sentinel `9999-12-31 23:59:59` becomes year 10000 in UTC, sorts before `2026-…` as text and is **matched by `$lt` today and deleted by `delAll`**, and using the sentinel as a condition value is rejected; in a time zone with daylight saving time (Berlin, Lord Howe) a wall clock time inside the skipped hour is normalised when the backend's rows are turned into local `Date` values. Use `'floating'` for such backends.
-- `'floating'` turns every `DATE` condition value (strings without a time zone, a `Date`, an epoch number, a string with a time zone; every element of `$in` / `$nin` too) into a **wall clock time** and sends that wall clock time as if it were UTC: a string without a time zone is taken as it is; a `Date`, an epoch number or a string with a time zone is first an instant and then read through its **local** fields (so `new Date(2026, 0, 1)` is always `2026-01-01T00:00:00Z`, whatever the host time zone). Years 1 to 9999 of the wall clock are accepted (`'local'` refuses 1 to 99); a time inside a skipped hour is valid; an ambiguous hour is compared by its wall clock (no "earlier one wins"). A date without a time (`'2026-01-01'`) is still rejected. Result: conditions that name the same wall clock time (a string without a time zone, or a `Date` / epoch built from the same local fields) give the same rows in every time zone (checked on 12 time zones, sqlite and mssql, 108 conditions each). A fixed instant such as `new Date('2026-01-01T00:00:00Z')` or an epoch constant is read through the host's local fields, so it names a different wall clock time in each time zone.
-- `toFloating(v)` (exported by `src/cvFind.mjs`) applies the same rule to a `Date`, an epoch number or a string and returns the floating `Date`, or `null` when the value is not acceptable (it never throws). The caller builds the `DATE` values of its in-memory table with it, so that conditions and data live in the same floating space.
-
-Three obligations of the caller, because breaking them silently returns or deletes the wrong rows: (1) **a floating `Date` is the result of the encoding, not an input**: `toFloating(toFloating(x))` and a `Date` read back from the table used as a `'floating'` condition shift the time a second time (not a no-op in any time zone but UTC); (2) **when `toFloating` returns `null`, reject the whole batch**; never store the original value or `NULL` instead (a `NULL` row is skipped by `$lt` / `$gt` and matched by `{ col: null }`, the very mistakes `'floating'` removes); (3) **use `'floating'` and `toFloating` together**: a table filled with ordinary dates and queried with `'floating'` (or the other way round) matches the wrong rows without any error.
-
-### Well formed strings: primary keys, written data and names
-
-A string with a **lone surrogate** (half of a UTF-16 surrogate pair; `s.isWellFormed()` is `false`) cannot be stored as it is: the database turns the lone half into U+FFFD (sqlite stores text as UTF-8), so different keys become one key. On sqlite `'a\uD800'`, `'a\uDC00'` and `'a\uFFFD'` are the same primary key: `insert` skipped the "duplicate", `save` overwrote the other row, `selectByPk` and `del` hit a row that was never meant (checked on the previous release, 1.1.12). The conditions of `select` and `delAll` have refused such strings for a long time; the write side and the primary key functions now apply the same standard, series wide (shared with the other `w-orm-*` packages through `chkOrmStr` and `chkOrmData` of `wsemi`). Everything below happens **before the model files are loaded, before a connection is made and before anything is read, written or deleted**, on the copy of your data that is used for writing (made when you call the function), and it does not depend on `opt.autoGenPk`: a bad key you supplied is never replaced by a generated one. U+FFFD itself and valid pairs (emoji, rare CJK characters) are well formed and accepted as before.
-
-| What | Refused |
-|---|---|
-| the primary key value (a string; a `new String(…)` wrapper is not a string, it is refused as a key, see *Primary keys you supply*) | a lone surrogate, and also `NUL` (`\u0000`), the same standard as a `find` |
-| every string value and key name inside the data of `insert`, `insertBulk` and `save` (nested objects, array items, `Map` / `Set` content, `Error` / `RegExp` text …), **whether or not the model has that column** | a lone surrogate (a `NUL` inside a value is not refused by this check) |
-| `opt.url`, `opt.db`, `opt.cl`, `opt.storage` | a lone surrogate: **the constructor throws** `invalid opt.<name>: string contains lone surrogate` (two different names would otherwise point to the same storage, for example two sqlite files) |
-| `opt.storage` of `sqlite` (only there) | a `NUL` (`\u0000`) and the literal `':memory:'`: the constructor throws `invalid opt.storage: …` (see *Breaking changes: `opt.storage` of sqlite*); a `NUL` in `opt.db`, `opt.cl` or in `opt.storage` of another dialect is not checked |
-
-| Function | What happens with a bad primary key or bad data |
-|---|---|
-| `insert`, `insertBulk` | the whole call rejects and **nothing is written**, the error is emitted once as the `error` event before the promise rejects, no `change` event |
-| `save` | **only that row** reports `{ n: 1, nInserted: 0, nModified: 0, ok: 0, err }` (also with `autoInsert: false`), the other rows are processed as usual; nothing is read or written for the bad row, and when every row is bad no connection is made at all |
-| `del` | only that row reports `{ n: 0, nDeleted: 0, ok: 0, err }`, the other rows are deleted as usual; only the primary key is checked, the other fields of the row you pass are not; when every row is bad no connection is made at all |
-| `selectByPk` | `null` (a closed instance still rejects first) |
-| `select`, `delAll` | unchanged: the condition check rejects with `invalid find: …` |
-
-The messages are fixed words and **never quote the value**; the position uses the index of the row in your array (`data[0]` when you pass a single object):
-
-```alias
-invalid id: string contains lone surrogate at [data[1].id]
-invalid id: string contains NUL at [data[1].id]
-invalid data: string contains lone surrogate at [data[1].meta.tags[0]]
-invalid data: string contains lone surrogate at [data[1].<invalid key>]
-invalid opt.cl: string contains lone surrogate
-invalid opt.storage: string contains NUL
-invalid opt.storage: must be a file path, an in-memory database is not supported
-```
-
-Per row the primary key comes before the data and a key name before its value; for `insert` / `insertBulk` the row with the smallest index is reported. The other error messages that used to quote the primary key do not any more (`invalid id[…]` and `type does not match pk column` now read `invalid data[<index>].<pk>…`; the `save` message after three failed tries names the position instead of the key).
-
-Known limits: a `new String('…')` inside the data that holds a valid pair is neither unwrapped nor refused (the check follows the characters you wrote; nobody should store wrapper objects); output of a custom `toJSON` / `toString` / `valueOf` is not inspected; a custom `set` function of the model that rewrites a value afterwards is not checked either.
-
-**Rows written before this version are not migrated or read differently.** On sqlite a lone surrogate written earlier was already replaced by U+FFFD by the database: the original text is gone, and the stored text is well formed, so nothing changes for those rows. mssql (`nvarchar`) kept the lone surrogate. To find such rows and remove them:
-
-```alias
-let bad = (await w.select()).filter((v) => typeof v.id === 'string' && !v.id.isWellFormed())
-// selectByPk(bad[0].id) is null and del reports it with ok: 0 from now on (invalid id); address the row through another column,
-// for example await w.delAll({ name: bad[0].name }) (a condition with a lone surrogate is refused as well), or clear the table with await w.delAll()
-```
-
-**Equal text on mssql.** On mssql the string comparison follows the database collation, and the default collation (for example `SQL_Latin1_General_CP1_CI_AS`) treats **well formed** strings such as `'a'`, `'a'` followed by an emoji and `'a'` followed by U+FFFD as equal (checked on SQL Server 2022: all three compare equal under the default collation and different under `Latin1_General_100_BIN2`). That is a property of the collation, like the case insensitivity already described above, not a malformed string, so this check cannot and does not change it, and `createStorage` still creates the tables with the database default collation. If keys or values must be compared exactly, create the table (or the column) with a binary collation such as `Latin1_General_100_BIN2`; be aware that this also makes the comparison case sensitive. sqlite compares binary and is not affected.
-
-### Breaking changes: well formed strings
-
-Checked by running the previous release (1.1.12) on sqlite (and on mssql where stated); there is no transition period.
-
-| Input | before (1.1.12) | now |
-|---|---|---|
-| `insert` of a row whose key has a lone surrogate (`'a\uD800'`) | sqlite: stored as `'a\uFFFD'`, or skipped as a duplicate when `'a\uFFFD'` already exists (`nInserted` short by one, `ok: 1`); mssql: stored with the lone surrogate, or skipped as a duplicate when a key that compares equal under the collation (such as `'a\uFFFD'`) exists | the whole call rejects, nothing written: `invalid id: string contains lone surrogate at [data[i].id]` |
-| `insertBulk` of such a row | sqlite: stored as `'a\uFFFD'`, or rejects as a duplicate key (`Validation error`) when it exists; mssql: stored with the lone surrogate, or `Validation error` when an equal key exists | rejects, nothing written (same message) |
-| `save` of such a row | sqlite: overwrote the row `'a\uFFFD'`; mssql: updated the row that compares equal (and replaced its stored key by the lone surrogate), or inserted a new row | that row `ok: 0` with the same message, the other rows are saved |
-| `del` of such a key | sqlite: deleted the row `'a\uFFFD'` (`ok: 1`); mssql: deleted the row that compares equal | that row `ok: 0` with the same message |
-| `selectByPk` of such a key | sqlite and mssql: returned the row `'a\uFFFD'` | `null` |
-| a key containing NUL | sqlite: `insert` stored it, while `insertBulk` rejected, `save` and `del` reported `ok: 0` and `selectByPk` rejected, all with a database error (`SQLITE_ERROR: unrecognized token`); mssql: `insert`, `insertBulk` and `save` stored the key with the NUL, `del` found nothing (`n: 0`) and `selectByPk` returned `null` | the same refusal as a lone surrogate (`invalid id: string contains NUL …`); a NUL inside a data value is not refused |
-| a lone surrogate in a string value or key name of the data, at any depth (also columns the model does not list, which sequelize drops silently) | stored as `U+FFFD` text (sqlite) or as it is (mssql), or dropped | `insert` / `insertBulk` reject as a whole, `save` marks that row `ok: 0` (`invalid data: … at [data[i].path]`) |
-| `opt.url`, `opt.db`, `opt.cl` or `opt.storage` with a lone surrogate | accepted (the storage path was converted, so two names could share one file) | the constructor throws `invalid opt.<name>: string contains lone surrogate` |
-| error messages of `insert`, `insertBulk`, `save`, `del` for a primary key of the wrong type | quoted the key value (`invalid data[0].id[12.4], type does not match pk column [id]`, `invalid id[NaN]`) | no value: `invalid data[0].id, type does not match pk column [id]` (`insert`, `insertBulk`, `save`), `invalid data[0].id` and `invalid data[0].id, type does not match pk column` (`del`) |
-
-`chkPkWf` and `chkWf` are new exports of `src/cvFind.mjs`; `normPk` keeps its signature and result shape (`{ kind, v }`) and now answers `{ kind: 'invalid' }` for a string with a lone surrogate or NUL.
-
-### Concurrency
-
-The scope of the atomicity guarantee, by range:
-
-| Range | Guaranteed | Provided by |
-|---|---|---|
-| Cross process — several processes against the same database | Yes | The database itself. `insert` and `save` write through single conditional statements, and the primary key unique constraint decides the winner. Independent of `opt.useStable`. |
-| Single process — several parallel calls in one process | Yes **when `opt.useStable` is `true`** (the default) | A built-in queue that runs one operation at a time. |
-| Single process, with `opt.useStable` set to `false` | **No** | — |
-
-**Do not issue parallel calls from one process while `opt.useStable` is `false`.** Each instance holds one shared connection, opened at the start of a call and closed at its end, so a second call running in parallel closes the connection the first one is still using. Measured on 30 parallel calls in a single process: sqlite raised `SQLITE_MISUSE: Database handle is closed` and rejected 12 of the batches, mssql reported `ConnectionManager.getConnection was called after the connection manager was closed!` as a per row failure; both ended with 29 of the 30 rows written, so writes are silently lost. Keep the default `true`, or serialize the calls yourself (for example `await` them one by one).
-
-Cross process was measured with 2 independent processes against the same 20 primary keys: `nInserted` summed to exactly 20 with 20 rows in the table, and with each process writing a different column to those keys all 40 operations returned `ok: 1` with both columns preserved on all 20 rows. sqlite was repeated over 6 rounds to rule out timing dependent `SQLITE_BUSY`. Platform: Windows 11, Node 24, sequelize 6, MSSQL 2022.
-
-### Diagnostic output: `opt.logDetail`, `opt.funLog` and `opt.logging`
-
-Everything this package prints goes through **one exit**: the shared diagnostic module of `wsemi` (`getDiag`, 1.9.31 or later; its JSDoc and rule R-DIAG-01 define the masking, the copy and the options, which are the same in every package that uses it). By default that exit writes only a fixed label and a short summary that holds **no data value, no primary key, no user identity, no error text of the back end and no path** — the console of a service is often collected by a log system, and a row's primary key (a user id or e-mail in downstream systems) or the text of a driver error must not end up there by accident. Connection strings and credentials (`opt.url`, the user name and the password, also as `user:password`, URL encoded, as `scheme://user:password@host` and as the value of `PRAGMA key`) and, for sqlite, the path of the database file are **never** printed, not even in the detailed forms below: they are replaced by `***`.
-
-| Option | Default | Effect |
-|---|---|---|
-| `opt.logDetail` | `false` | `true` prints the masked detail after the label: `console.log(label, detail)` — the error a subscriber threw (`change handler threw Error: …`), the original error when a model cannot be imported (`can not import model { state: 'error', msg: … }`), the full SQL of `opt.logging` (`sql Executing (default): SELECT …`), the generated file path. It can show data values and ids: **for debugging only**. Anything other than `true` is ignored. |
-| `opt.funLog` | none | A function `(label, safe, detail)`. When given, diagnostic output goes **only** to it, the console is not written. `label` is the fixed label, `safe` the summary without personal data (may be `undefined`; its keys are only `stmt`, `mode`, `cl`, `name`, `type`, `errType` and `errCode`), `detail` the full detail (the argument is absent when there is none), with credentials and the sqlite file path already replaced by `***`. Use it to mask and forward to your own logger. `detail` is a masked, bounded **copy** made by `wsemi`'s `maskDiagCopy` (see its JSDoc for the shapes and limits); no code of yours (getters, custom `inspect`) is run to build it. A `funLog` made by `wsemi`'s `genDiagFunLog` (as server adapters do) receives no `detail` at all. Anything but a function is ignored; a function that throws, or returns a promise that rejects, never affects the operation. |
-| `opt.logging` | `false` | `true` records the SQL that is executed. By default only the kind of statement is printed (`sql { stmt: 'SELECT' }`); the full SQL needs `logDetail` or `funLog`. |
-
-**Errors handed back to you.** What a function rejects with, the message of the `error` event and the `err` of a failed row (`save`, `del`) come from the back end, the driver, a model file or a getter of your data more often than from this package. In those values the credentials (the password when it has at least 4 characters, `user:password`, the credentials of a connection string, the value of `PRAGMA key`) are replaced by `***`: such a value is then a masked **copy** (still `instanceof` the same class, with its other fields), a value without credentials is the original object. A user name on its own and storage paths are not masked there, so `err.path` stays usable. The messages written by this package itself (`invalid find: …`, `invalid data[0].id, …`, `can not import model: …`, `instance is closed, …`) are fixed words and are handed back unchanged.
-
-**SQL records carry values.** `select`, `selectByPk`, `del` and `delAll` (and the read inside `save`) embed the values of the condition in the SQL text — `WHERE users.id = 'a@b.c'` — so the full SQL contains primary keys and column values. `insert`, `insertBulk` and the update of `save` use bind parameters (`$1`, `$2`, …) and the package keeps the sequelize option `logQueryParameters` off, so their values do not appear (checked on sqlite). That is why the full SQL is available only when you ask for it twice (`logging: true` together with `logDetail: true` or `funLog`), and why it is meant for debugging, not for production.
-
-What is printed by default:
-
-| Where | Before (1.1.15 and earlier) | Now |
-|---|---|---|
-| a `change` or `error` subscriber throws | `console.log(err)`: the whole error, including whatever the subscriber put in its message | `change handler threw { mode: 'insert', errType: 'Error' }` — the operation, the error class (built-in classes and sequelize's, such as `SequelizeUniqueConstraintError`; others are `Error`), and a machine code from the declared sets (system codes such as `ENOENT`, sqlite `SQLITE_…`, mysql `ER_…`, mssql `ELOGIN` and listed error numbers such as `2627`, SQLSTATE such as `23505`) when there is one |
-| a model cannot be imported (file missing or throwing, database unreachable) | `console.log({ state: 'error', msg: <the original error> })`, with file paths, driver text, host and login | `can not import model { cl: 'users', errType: 'Error' }`. **To see the original error, set `logDetail: true`** (or read it from `funLog`). The reject message `can not import model: …` is unchanged. |
-| `opt.logging: true` | sequelize wrote the full SQL with `console.log` | `sql { stmt: 'SELECT' }` per statement |
-| `sqlcipher` does not support transactions | a fixed line | the same fixed line |
-| the constructor throws for an invalid `opt.url` | `…, opt.url[mssql://user:password@host]` (the password in the message) | `…, opt.url[mssql://***]` (same prefix, same `Error`; only the scheme is shown; see the breaking changes below) |
-| `genModelsByTabs` | `generate file:  <path>`, `save file catch <error>` | `generate file: { name: 'users', type: 'js' }`, `save file catch { name: 'users', type: 'js', errType: 'Error', errCode: 'EISDIR' }` |
-| `genModelsByDB` (needs `w-auto-sequelize` 1.0.52 or later) | sequelize's default logger wrote the full SQL of every table-structure query with `console.log`; when the list of tables or the foreign keys could not be read, `console.error(err)` wrote the whole error and the models were still generated | nothing on success; with `logging: true` one `genModelsByDB sql { stmt: 'SELECT' }` per statement (stdout); on failure one `genModelsByDB tables catch { errType: 'SequelizeConnectionError', errCode: 'SQLITE_CANTOPEN' }` or `genModelsByDB foreign keys catch { … }` (stderr, as before); since `w-auto-sequelize` 1.0.53 the promise then **rejects** (see "Breaking changes: `genModelsByDB` rejects on failure") |
-
-```alias
-// production: only labels and summaries on the console
-let w = WOrmReladb({ url })
-
-// debugging: the former detail, credentials still masked
-let wd = WOrmReladb({ url, logging: true, logDetail: true })
-
-// forward everything to your own logger, masking what you must
-let wf = WOrmReladb({
-    url,
-    logging: true,
-    funLog: (label, safe, detail) => {
-        logger.info({ label, safe }) // safe holds no personal data
-        // `detail` has full text, keys and values: mask it before it leaves your process
-    },
-})
-```
-
-`genModelsByDB` takes the same three options. By default it **inherits** the `logging`, `logDetail` and `funLog` given to the constructor; the `option` passed to a single call overrides them for that call (`logging` and `logDetail` must be booleans, `funLog` a function; anything else is ignored and the constructor's setting stays). Its labels carry the prefix `genModelsByDB ` (`genModelsByDB sql`, `genModelsByDB foreign keys catch`, `genModelsByDB tables catch`), and everything goes through the same exit, so the connection string `opt.url`, the credentials given to the constructor and those given to the call (`username`, `password`, and for sqlite the `storage` path, in the form you gave it and resolved) are masked as well, also in `detail`. What it rejects with is what `w-auto-sequelize` rejects with: its own fixed messages (`need username`, …) unchanged, back end errors with the call's credentials masked by `w-auto-sequelize`:
-
-```alias
-let w = WOrmReladb({ url, fdModels: './models', logging: true, funLog: (label, safe, detail) => { /* … */ } })
-
-// inherits logging and funLog from the constructor
-await w.genModelsByDB({ dialect: 'mssql', host, port, username, password })
-
-// this call only: no SQL records
-await w.genModelsByDB({ dialect: 'mssql', host, port, username, password, logging: false })
-
-// this call only: a different receiver
-await w.genModelsByDB({ dialect: 'mssql', host, port, username, password, funLog: (label, safe, detail) => { /* … */ } })
-```
-
-A `funLog` given at the constructor cannot be switched off for a single call (`null` counts as not given); give a different function instead.
-
-### Breaking changes: diagnostic output
-
-Only what is printed changes. The values a function resolves or rejects with, their timing, and the `change` and `error` events are the same as before.
-
-- The detailed console output listed above is now opt-in (`opt.logDetail`).
-- `opt.logging: true` no longer prints the SQL text by default: **to see the full SQL add `logDetail: true`, or read it from `funLog`**. By itself `logging: true` now prints only the kind of statement. It is passed to sequelize as a function, so the sequelize warning `SEQUELIZE0002` about `logging: true` is gone as well.
-
-  ```alias
-  // before (1.1.15 and earlier): full SQL on the console, ids and column values included
-  WOrmReladb({ url, logging: true })
-
-  // now: the same output, asked for explicitly (credentials in it are masked)
-  WOrmReladb({ url, logging: true, logDetail: true })
-  // or receive it yourself: funLog('sql', { stmt: 'SELECT' }, 'Executing (default): SELECT …')
-  WOrmReladb({ url, logging: true, funLog: (label, safe, detail) => { /* … */ } })
-  ```
-- The constructor still throws an `Error` for an invalid `opt.url`, with the same message prefix as before (`no dialect in opt.url`, `invalid dialect in opt.url`, `invalid username or password in opt.url`, `invalid username in opt.url`, `invalid password in opt.url`, `invalid host in opt.url`, `invalid port in opt.url`), but the quoted `opt.url[…]` no longer carries the user name or the password (the message goes to stderr when nothing catches it). Since the shared diagnostic module (next section) it shows only the scheme: `<scheme>://***`.
-- The summary may name the table (`cl`, or the table names you pass to `genModelsByTabs`) and the error class and machine code (`errType`, `errCode`): they are schema and program identifiers that are also part of the reject messages, so do not put personal data into table names. A user name on its own is masked only when it has at least 3 characters (shorter ones would blot out unrelated text); `user:password` and the connection string are always masked.
-- `genModelsByDB` (with `w-auto-sequelize` 1.0.51 or later) no longer lets sequelize's default logger write the table-structure queries, and its failures to read the tables or the foreign keys are no longer written as a whole error object with `console.error`: both go through the exit described above (labels `genModelsByDB sql`, `genModelsByDB foreign keys catch`, `genModelsByDB tables catch`; the two failure labels still go to stderr). What it resolves with on success and the generated model files are the same as before. What happens on a failure to read the tables or the foreign keys changed later, with `w-auto-sequelize` 1.0.53: it rejects now instead of being "only reported" (see "Breaking changes: `genModelsByDB` rejects on failure" below).
-- Not covered: sequelize prints a few fixed warnings itself (for example about `UNSIGNED` columns on sqlite).
-
-### Breaking changes: shared diagnostic module (wsemi)
-
-The masking and the diagnostic exit written for this package are replaced by the shared module of `wsemi` (1.9.31 or later; `w-auto-sequelize` 1.0.52 or later). Options and labels are the same; the following changes:
-
-- **The constructor's error no longer shows the host.** The quoted `opt.url[…]` is `<scheme>://***` when the scheme is one of `mssql`, `sqlite`, `mysql`, `mariadb`, `postgres` (any case; the listed lower case form is shown), otherwise `***` (also without `://`). Example: `invalid port in opt.url, opt.url[mssql://***]` (before: `opt.url[mssql://***@db.local]`). A reversed, mistyped URL can no longer leak a password through the host part.
-- **Rejected values, `error` event messages and the `err` of failed rows are masked when they carry credentials** (see "Errors handed back to you" above): such a value is now a copy, not the original object (before: always the original, credentials included). Values without credentials and the package's own messages are unchanged. With the default URL `mssql://username:password@localhost:1433` the word `password` counts as the password, so it is masked in such values too.
-- **`logDetail: true` prints the label before the detail**: `console.log('sql', sql)` instead of `console.log(sql)`, `change handler threw Error: …`, `error handler threw Error: …`, `can not import model { state: 'error', … }`, `genModelsByDB sql Executing …`, `genModelsByDB tables catch Error [SequelizeConnectionError]: …` (before: the detail alone).
-- **`errType` names sequelize's classes by their `name`**: `SequelizeUniqueConstraintError`, `SequelizeConnectionError`, … (before: the constructor name, `UniqueConstraintError`, `ConnectionError`); other non built-in classes are `Error`. **`errCode` comes only from declared sets** (system codes, sqlite, mysql, mssql with listed error numbers, SQLSTATE; also read from `original` and `parent`); an unlisted integer or string is no longer reported (before: any integer up to 99999 and codes matching a pattern).
-- **`safe` is not text-masked any more and keeps only the keys `stmt`, `mode`, `cl`, `name`, `type`, `errType`, `errCode`**; its values are fixed identifiers of the package (statement kind, operation, table name, file type, error class and code).
-- **`detail` is copied by `wsemi`'s `maskDiagCopy`**: `Map` and `Set` stay `Map` and `Set` (with masked content) instead of the marker `'[Object]'`, limits and markers follow its JSDoc. For sqlite the path of the database file (as given and resolved) is masked in `detail`, and so is the `path` an error carries itself (for example the file of a failed `genModelsByTabs` write: `save file catch Error: EISDIR: …, open '***'`).
-- **`genModelsByTabs.mjs` used directly**: its 4th argument must be a diagnostic instance made by `wsemi`'s `getDiag` (a function with a `brief` method; the caller's `safeKeys` must include `name` and `type` to keep them). It is called only with the fixed labels `generate file:`, `save file catch` and the TEXT primary key notice. Anything else falls back to the module's own exit (labels and summaries on the console).
-
-### Breaking changes: `genModelsByDB` rejects on failure
-
-`genModelsByDB` returns the promise of `w-auto-sequelize` as it is. From `w-auto-sequelize` 1.0.53 (this package depends on `^1.0.53` now) **every failure rejects**; none is only logged any more (the "before" column of the last three rows is as documented by `w-auto-sequelize`; the first row is covered by `test/api-diaglog-gen.test.mjs`, which fails against 1.0.52):
-
-| Failure | Before (`w-auto-sequelize` 1.0.52 and earlier) | Now (1.0.53 and later) |
-|---|---|---|
-| the list of tables cannot be read, a table cannot be described, the foreign keys cannot be read, the connection fails (wrong host or login, unreachable file, no permission, port without service, …) | the diagnostic output was written (`genModelsByDB tables catch …` or `genModelsByDB foreign keys catch …`) and the promise **resolved** with an empty or partial result: `{ tables: {}, foreignKeys: {} }` for a failed table list; when only the foreign key query failed the model files were still written, without `references` | the same diagnostic output is written first, then the promise **rejects** with the error of the back end (the call's credentials masked by `w-auto-sequelize`, the user name on its own and the storage path not masked); **no model file is written** and the connection is closed |
-| `opt.fdModels` (the output directory) cannot be created (an existing file at that path, a parent that is a file, no permission) | the promise never settled and Node.js reported an `unhandledRejection` | rejects with the file system error (`code`, `path` kept) |
-| a model file cannot be written | not specified | rejects with the file system error |
-| the database has no table at all | resolves `{ tables: {}, foreignKeys: {} }` | unchanged: resolves `{ tables: {}, foreignKeys: {} }` — the only way to tell it from a failure is that a failure rejects |
-
-What did **not** change: the resolved value and the generated files on success, the fixed rejections for missing options (`need username`, …), the diagnostic labels, streams and masking (see "Diagnostic output"). There is no option to restore the old behavior: a caller that did not handle the rejection of `genModelsByDB` now gets an `unhandledRejection`, so add a `catch`:
-
-```alias
-try {
-    let models = await w.genModelsByDB({ dialect: 'mssql', host, port, username, password })
-}
-catch (err) {
-    // reading the tables or the foreign keys failed, the directory could not be created,
-    // a model file could not be written, or an option is missing
-}
-```
-
-### Connections dropped by the server
-
-A connection can be closed by the server or the network while it is idle (server restart, `KILL`, an idle timeout, a cable pulled): between two operations of an instance made by `init()`, or after `genTransaction()` while the transaction waits for its next statement. The driver reports it as an `error` event of the connection object, and an `error` event nobody listens to terminates a Node.js process. **This package is not exposed to that**: it never creates a driver connection itself, and `sequelize` 6 listens to the `error` event of every connection of `mssql`, `mysql`, `mariadb` and `postgres` as soon as it is established and removes the dead connection from its pool. So the process keeps running and prints no error text of the back end (nothing from this package; `sequelize` itself writes `Rolling back transaction … failed with error "…"` with `console.warn` when you roll back a transaction whose connection is gone). The operation that used the connection rejects (an operation with a dead `transaction`, and its `rollback`, reject too), and the next operation takes a fresh connection from the pool. `sqlite` has no such connection. Nothing changed in this package for this; it is a statement of what is guaranteed and tested (`test/api-connerr.mjs` on mssql with a real server, `test/unit-connerr.test.mjs` for the other dialects: the dependency on `sequelize` 6 is checked, so an upgrade to another major version has to be re-verified).
-
-### Breaking changes: an sqlite storage that cannot be opened rejects instead of never settling
-
-When the database file of an `sqlite` instance (`opt.storage`) **cannot be opened** (`SQLITE_CANTOPEN`: the path is a directory, a file name longer than the file system allows, no permission on the file, a path that is not valid on the platform, for example one with a character the file system does not allow), every operation that connects (`select`, `selectByPk`, `insert`, `insertBulk`, `save`, `del`, `delAll`, `createStorage`, `genTransaction`, and the `close` returned by `init()`) **never settled**: neither a resolve nor a reject. The cause is in `sequelize` 6 (it can be reproduced with plain `sequelize`, without this package): it keeps the `Database` whose opening failed in its connection table, and `close()` then waits for a callback of that never opened `Database` that never comes. The package closes the instance in the `finally` of every operation, so the rejection could not be delivered. Because the queue of `useStable` is shared by all instances of the process, one such call also blocked **every later `useStable` operation of every instance in the same process**, including those on healthy files.
-
-Now the package drops the `Database` that is not open (`Database.open` strictly `false`) from the connection table before it closes the instance, so the error is delivered through the channel each function already has:
-
-| Function | When the storage cannot be opened |
-|---|---|
-| `select`, `selectByPk`, `insert`, `insertBulk`, `delAll` | rejects with the error of the driver (`SQLITE_CANTOPEN: unable to open database file`, wrapped by `sequelize`); the `error` event is emitted before the rejection, as for any other failure |
-| `save`, `del` | rejects when the failure is a connection error (this one is); an item whose own processing fails keeps its `ok: 0` with `err` |
-| `createStorage` | rejects with `can not import model: <cl>, need to use genModelsByDB, genModelsByTabs or create <cl>.js` (the message of a failed `sync()`; the cause is in the diagnostic output, `errCode: 'SQLITE_CANTOPEN'`, with `opt.logDetail` or `opt.funLog` for the original text) |
-| `genTransaction` | rejects with the error of the driver |
-| the `close` of `init()` | resolves (it never rejected for this) |
-
-The messages carry no credential of `opt.url`; the storage path is not masked in a rejected value (as before, `dspec` Q3).
-
-- **Who is affected**: only code that relied on a call on an unopenable storage staying pending (for example one that raced it against its own timer, or that logged "still pending"). Such code now gets a rejection. (`':memory:'` as `opt.storage` is a different case: the constructor refuses it, see the next section.)
-- **Not changed**: the resolved values and the errors of a storage that opens, and the failures that were already delivered (a parent path that is a file, a missing parent directory that cannot be created: `EEXIST`, `EPERM`, … from `mkdir`, which happen before any `Database` exists).
-- **Scope of the guarantee**: the check is `Database.open === false` of `sqlite3`. `@journeyapps/sqlcipher` (the encrypted variant, not installed by default) is a fork of `sqlite3` and is expected to expose the same `open`, but it is **not tested here**; a `Database` without the `open` property is never dropped. `test/unit-sqlite-open.test.mjs` checks the dependency (`sequelize` 6, the `open` accessor of `sqlite3`, the shape of the connection manager of `sequelize`) so that an upgrade has to be re-verified.
-
-### Breaking changes: `opt.storage` of sqlite: a `NUL` or the literal `':memory:'` is refused by the constructor
-
-With the `sqlite` dialect `opt.storage` has to name a **file**. The constructor now throws, with a fixed message that does not quote the value, when `opt.storage`
-
-- contains a `NUL` character (`\u0000`): `invalid opt.storage: string contains NUL`;
-- is exactly the string `':memory:'`: `invalid opt.storage: must be a file path, an in-memory database is not supported`.
-
-Why a `NUL`: sqlite3 cuts the file name at the `NUL`. Before this change `'a\u0000b.sqlite'` and `'a\u0000c.sqlite'` both opened the file `a` (checked: an `insert` through the first instance was returned by a `select` through the second), so two different names shared one file, the same kind of alias as with a lone surrogate (see *Well formed strings*). Why `':memory:'`: `opt.storage` goes through `path.resolve`, so `':memory:'` was never an in-memory database in this package: it becomes `<working directory>/:memory:` (on POSIX a file with that name; on Windows an invalid path, where every call failed). And every function of this package opens and closes its own connection, so an in-memory database could not keep the data from one call to the next; it cannot be supported.
-
-| Input (dialect `sqlite`) | before | now |
-|---|---|---|
-| `opt.storage` with a `NUL` (anywhere in the string) | accepted; the file named by the text before the `NUL` was opened (and its folders created) | the constructor throws `invalid opt.storage: string contains NUL` |
-| `opt.storage: ':memory:'` | accepted; POSIX: the file `<working directory>/:memory:`; Windows: `SQLITE_CANTOPEN` on every call | the constructor throws `invalid opt.storage: must be a file path, an in-memory database is not supported` |
-| `./:memory:`, `x:memory:`, `:MEMORY:`, ` :memory:`, `file::memory:` | ordinary file names | unchanged: **only the exact string** `':memory:'` is refused (a path you write out as a path is a path) |
-| any other dialect (`mssql`, `mysql`, `mariadb`, `postgres`) | `opt.storage` is not used | unchanged: not checked |
-
-A lone surrogate in `opt.storage` and in `opt.db` / `opt.cl` is still reported first (`invalid opt.<name>: string contains lone surrogate`), and an `opt.url` with an invalid dialect is reported as before. A refused constructor call changes nothing on disk and leaves your `opt.storage` as you gave it.
-
-- **Who is affected**: code that passes `':memory:'` (it never got an in-memory database) or a name with a `NUL`. Use a real file path; for throwaway data use a file under `os.tmpdir()` and delete it afterwards. No option restores the old behavior.
-- **Not changed**: every other `opt.storage`, including the ones that cannot be opened (see the previous section).
-
-### Connection encryption of `mssql`
-
-Every `mssql` connection of this package is opened by `sequelize` 6 with the `tedious` driver: the functions of an instance (`select`, `selectByPk`, `insert`, `insertBulk`, `save`, `del`, `delAll`, `createStorage`, and `genTransaction()`, which takes its connection when it is called; `init()` itself does not connect) and `genModelsByDB()` (through `w-auto-sequelize`, which builds its own `sequelize`). **None of them passes a connection-encryption option, and this package has no option to set one** (`opt` and the `option` of `genModelsByDB` have no `dialectOptions`, `encrypt` or `trustServerCertificate`), so the defaults of the dependencies apply:
-
-| Setting | Value | Set by | Meaning |
-|---|---|---|---|
-| `encrypt` | `true` | default of `tedious` | the connection must be encrypted with TLS; the login (with the credentials) is sent only after the TLS handshake |
-| `trustServerCertificate` | `true` | `sequelize` 6 (`mssql` connection manager) | the certificate of the server is **not validated** (a self-signed certificate, such as the one SQL Server creates by itself, is accepted). The traffic is encrypted against eavesdropping, but a man-in-the-middle who presents a certificate of his own is not detected |
-
-Checked against a real SQL Server 2022 (`test/api-tdsencrypt-real.mjs`): the connections made by this package report `encrypt_option = TRUE` in `sys.dm_exec_connections`.
-
-### Breaking changes: `tedious` 20, a server that does not negotiate encryption fails the connection
-
-`tedious` is now `^20.3.8` (it requires **Node.js >= 22**). Up to `tedious` 20.3.6 (GHSA-wj7m-ffj3-574h) the default `encrypt: true` was not enforced: when the server answered the pre-login handshake with "encryption not supported" or "off", or left the encryption field out, the driver **silently continued without TLS and sent the login packet, with the user name and the password, unencrypted** (`trustServerCertificate: false` did not help). From 20.3.7 the connection fails instead: the connection error is `EENCRYPT` (`Server did not negotiate encryption, but the 'encrypt' config option is set to \`true\`…`).
-
-| Function | When the server does not negotiate encryption |
-|---|---|
-| `select`, `selectByPk`, `insert`, `insertBulk`, `save`, `del`, `delAll`, `genTransaction`, `genModelsByDB` | rejects with a `SequelizeConnectionError` whose `original` / `parent` is the driver error with `code: 'EENCRYPT'` (`save` and `del` reject, as they do for any connection error) |
-| `createStorage` | rejects with the fixed message `can not import model: <cl>, need to use genModelsByDB, genModelsByTabs or create <cl>.js` (a failed connection during the model sync gives this message; the original text is in the diagnostic output with `opt.logDetail` or `opt.funLog`) |
-
-- **Who is affected**: code that connects to a SQL Server (or something in front of it) that does not negotiate encryption. Before, it worked, with the login in clear text; now it fails. Nothing else changes: a server that negotiates encryption (the usual case, including the SQL Server 2022 container image) is connected exactly as before.
-- **What to do**: make the server negotiate encryption (a certificate, or at least a server that supports encryption). **This package has no option to switch encryption off** and the default is not changed to unencrypted; an unencrypted `mssql` connection is not supported.
-- **Not changed**: `sqlite`, `mysql`, `mariadb` and `postgres` (the drivers of these dialects are not dependencies of this package).
-- Verified without a real server by a minimal TDS server that answers only the pre-login handshake (`test/api-tdsencrypt.test.mjs`): with "not supported", "off" and a missing field, the server receives only the pre-login packet — no login packet, no password bytes — for each function above; the same test run against `tedious` 19.2.2 shows the login packet (and the password bytes) arriving.
-
-### Primary keys you supply: a key that is neither a string nor a finite number is refused
-
-`insert`, `insertBulk` and `save` tell **"no key given"** from **"a key was given"**:
-
-| | values |
-|---|---|
-| no primary key given | `undefined`, `null`, `''` (also a missing property): with `opt.autoGenPk: true` (default) a new key is generated, with `opt.autoGenPk: false` the call rejects with `invalid data[<i>].<pk>, autoGenPk is false` (as before) |
-| a key was given, valid | a non-empty string or a finite number, **as primitive values** (a string column stores a number as text, an integer or decimal column as a number, see the rules of the key column) |
-| a key was given, **refused** | everything else: `true` / `false`, an object, an array, `NaN`, `±Infinity`, a `BigInt`, a `Symbol`, a `Date`, a function, **`new String(…)` and `new Number(…)` (wrapper objects are not unwrapped)**, `new Boolean(…)`, a `Map`, a value that cannot be read (see *Input that cannot be read*) … |
-
-A key you gave is **never replaced by a generated one**, with `opt.autoGenPk` either `true` or `false`. This is checked together with the well formed strings (before the model files are loaded, before a connection is made, on the copy of your data), and the message is a fixed phrase that does not quote the value:
-
-```alias
-invalid id: not a string or finite number at [data[1].id]
-```
-
-| Function | What happens with a refused key |
-|---|---|
-| `insert`, `insertBulk` | the whole call rejects and **nothing is written**; the `error` event is emitted once before the promise rejects; the row with the smallest index is reported |
-| `save` | **only that row** reports `{ n: 1, nInserted: 0, nModified: 0, ok: 0, err }`, the other rows are saved as usual (also with `autoInsert: false`); the `error` event is emitted once for that row |
-| `del`, `selectByPk` | `del` reports `{ n: 0, nDeleted: 0, ok: 0, err: 'invalid data[<i>].<pk>' }` for that row, `selectByPk` returns `null` (this includes `new String(…)` / `new Number(…)`: they are not unwrapped, so they never match a row) |
-| `select`, `delAll` | unchanged: the condition check rejects with `invalid find: …` |
-
-Why numbers stay valid here: the primary key column of a relational table can be an integer or a decimal column, and a string column accepts a finite number as its text (`insert({ id: 123 })` stores `'123'`, rule of the key column unchanged). Packages of this series whose keys are strings only refuse every non-string key; this package refuses what is neither a string nor a finite number. Like the other packages it only accepts **primitive values** as keys: a `new String('a')` or `new Number(5)` is an object, it is refused, not unwrapped (the predicates of `wsemi` also take primitive values only).
-
-### Breaking changes: a supplied key that is neither a string nor a finite number
-
-| Input | before | now |
-|---|---|---|
-| `insert` / `insertBulk` / `save` with `opt.autoGenPk: true` and an `id` of `true`, `{}`, `[]`, `NaN`, `Infinity`, `1n`, `Symbol()`, `new Date()`, a function, … | the key was treated as "not given": **a generated key was written instead** (the row was stored under a new key, `ok: 1`) | `insert` / `insertBulk` reject (nothing written), `save` marks that row `ok: 0`; message `invalid id: not a string or finite number at [data[i].id]` |
-| the same with `opt.autoGenPk: false` | rejected with `invalid data[i].id, autoGenPk is false` (`save`: the **whole** call rejected) | the new message above; `save` marks only that row `ok: 0` |
-| `undefined`, `null`, `''`, missing `id` | generated (`autoGenPk: true`) or `invalid data[i].id, autoGenPk is false` (`autoGenPk: false`) | unchanged |
-| a string, a finite number | valid | unchanged |
-| `new String('a')`, `new Number(5)`, `new String('')` (wrapper objects), in `insert` / `insertBulk` / `save` | their primitive value was used (`new String('')` counted as "not given" and got a generated key) | refused, not unwrapped: `insert` / `insertBulk` reject (nothing written), `save` marks that row `ok: 0`; message `invalid id: not a string or finite number at [data[i].id]`; the key check never calls `valueOf` (copying a `new Number` whose own `valueOf` throws fails earlier, while your data is copied: `invalid data: must be a readable value`) |
-| `new String('a')`, `new Number(5)` in `del` / `selectByPk` | their primitive value was used (the row was deleted / returned) | `del` reports that row `ok: 0` (`invalid data[i].id`), `selectByPk` returns `null` |
-
-- **Who is affected**: code that passes a key which is not a string or a number (an object or boolean mistakenly) with `autoGenPk: true` and relied on the row being stored under a generated key; and code that passes `new String(…)` / `new Number(…)` as a key (convert it with `String(x)` / `Number(x)` first). Pass no key (leave `id` out, or `undefined` / `null` / `''`) when you want one to be generated.
-- `chkWf` of `src/cvFind.mjs` has a fourth parameter `strictPk` (default `false`, the behaviour of the previous release); `insert`, `insertBulk` and `save` pass `true`, `del` does not.
-
-### Primary keys you supply: only an own, enumerable property counts
-
-The key of a row (`opt.pk`, `id` by default) counts as **given** only when it is an **own, enumerable data property** of the row. A key that is **inherited** (on the prototype chain: `Object.create({ id: 'a1' })`, the `get id()` or the data property of a class prototype, whatever the type of the inherited value) or an **own non-enumerable** property is treated as **"no key given"**, exactly like a missing property:
-
-| Function | What happens with an inherited (or own non-enumerable) key |
-|---|---|
-| `insert`, `insertBulk`, `save` with `opt.autoGenPk: true` (default) | a new key is generated and set as an own enumerable data property (`Object.defineProperty`, not an assignment: a prototype whose key is frozen, or has only a getter, does not make it throw); the row is written under the **new** key |
-| the same with `opt.autoGenPk: false` | the whole call rejects with `invalid data[<i>].<pk>, autoGenPk is false` (as for a missing key) |
-| `del` | that row reports `{ n: 0, nDeleted: 0, ok: 0, err: 'invalid data[<i>].<pk>' }` and **nothing is deleted** |
-| `selectByPk` | takes a plain key, not a row: unchanged (a row object returns `null`) |
-
-The check reads the value the same way as before and looks at the property descriptor only when a key was given (it never calls a getter for this, and a key that is `undefined`, `null` or `''` is not looked at): input with an own key is read exactly as often as before. A value that throws when it is read keeps the rule of *Input that cannot be read* (a refused key). Not changed: an **own** enumerable key (also an own accessor, which is copied as a data property when your data is copied, and an own key that shadows an inherited one), the other (non-key) fields of a row, and a row whose keys are all inherited (the call returns the empty result, as before).
-
-### Breaking changes: only an own, enumerable key counts
-
-| Input | before | now |
-|---|---|---|
-| `insert`, `insertBulk`, `save` with a row whose key is **inherited** (e.g. `Object.create({ id: 'a1' })` plus own fields), no row with that key in the table | the inherited value was read as the key and the row was **written under it** (a number was stored as text) | `autoGenPk: true`: written under a generated key; `autoGenPk: false`: rejected (`invalid data[i].id, autoGenPk is false`) |
-| the same, a row with that key already in the table | `insert` skipped it (`nInserted: 0`), `insertBulk` rejected (key conflict), **`save` updated that row** (`nModified: 1`) | a generated key (or the rejection above): the existing row is **not touched** |
-| `del` with a row whose key is inherited | **deleted the row with that key** | that row reports `ok: 0` (`invalid data[i].id`), nothing is deleted |
-| a class instance whose prototype has `get id()` or whose prototype is frozen, in `insert`, `insertBulk`, `save`, `del` | rejected with the raw `TypeError` (`Cannot set property id of … which has only a getter`, `Cannot assign to read only property`) | as above |
-| an inherited key whose value is refused or malformed (an object, `NUL` in a string, …) | rejected as a refused or malformed key (`invalid id: …`) | treated as "no key given" like any inherited key; `del` reports `invalid data[i].id` |
-
-- **Who is affected**: code that builds rows with `Object.create(template)`, class instances with the key on the prototype, or objects whose key was defined non-enumerable, and relied on the key being picked up. Give the key as an own property (`{ ...template, id }`, `Object.assign({}, row)`, or define it enumerable) to keep the old effect.
-- The check of your data (well formed strings) ignores an inherited key, so its value is neither read nor checked (an inherited key that is an unreadable object, or a string with a lone surrogate, is "no key given" like any other); the other inherited fields of the row are checked as before. The only rows that are checked as a whole, including an inherited key, are built-in objects that are not plain objects or class instances (a `Map`, a `Set`, an `Error`, an array); a key inherited by such a row is still "no key given".
-- **Known limit**: a key that you define as an own enumerable property on top of a prototype that has the same name as a **frozen** or **getter-only** property makes the copy of your data fail (`invalid data: must be a readable value`), and with a **setter** on the prototype the setter is called and the key counts as inherited. This comes from the way your data is copied and is not new.
-- `chkWf` of `src/cvFind.mjs` (same signature) treats an inherited or non-enumerable key as not given, and `src/cvFind.mjs` also exports `isOwnPk(row, pk)`.
-
-### Input that cannot be read
-
-Some values throw as soon as they are looked at: a revoked `Proxy`, an object whose `Symbol.toStringTag` getter throws, a `Proxy` whose `ownKeys` trap throws, an array whose first element throws on reading. The predicates of `wsemi` (`isestr`, `isbol`, `iseobj`, `isearr`) answer `false` for them, which used to be read as "not the right type": the constructor silently used the default (`opt.cl` of a revoked `Proxy` became `'test'`), `genModelsByTabs` wrote into the default folder. Now, when such a predicate answers `false`, `chkReadable` of `wsemi` tells "cannot be read" from "readable, but the wrong type", and a value that cannot be read is refused **through the failure path of that function** with a fixed phrase that never contains the text of the original exception:
-
-```alias
-invalid <name>: must be a readable value
-```
-
-| Input | Name | Where | What happens |
-|---|---|---|---|
-| `opt` (the constructor argument) | `opt` | `new WOrmReladb(opt)` | throws (synchronously) |
-| `opt.url`, `opt.db`, `opt.cl`, `opt.fdModels`, `opt.modelType`, `opt.pk`, `opt.storage`, `opt.autoGenPk`, `opt.useStable`, `opt.useEncryption` | `opt.<name>` | constructor | throws (synchronously); a readable value of the wrong type still falls back to the default |
-| `option` (second argument) | `option` | `select`, `selectByPk`, `insert`, `insertBulk`, `save`, `del`, `delAll` | rejects; the `error` event is emitted once with `data` = `null` (nothing is written, nothing is connected) |
-| `data` itself, **or anything inside it that cannot be copied**: an `id` property, a member of a row, an item of the array, a `u8a` field that is a revoked `Proxy` or a throwing getter (also a `Date` whose prototype is `null`, or a structure nested too deep) | `data` | `insert`, `insertBulk`, `save`, `del` | rejects; the `error` event is emitted once with `data` = `null`, nothing is written (a nested value is treated exactly like the top level: the copy step does not tell them apart); a readable value of the wrong type (`5`, a string, `null`, `{}`, `[]`) still returns the empty result as before |
-| `pk` (first argument) | `pk` | `selectByPk` | rejects (the `error` event is emitted once, `data` = `null`); a readable value that is not a key (also `new String(…)`, `new Number(…)`) still returns `null` |
-| `option` | `option` | `genModelsByDB` | throws (synchronously, as this function always did for input it cannot spread) |
-| `fd`, `tabs`, a field type inside `tabs`, `opt` | `fd`, `tabs`, `opt` | `genModelsByTabs` | throws (synchronously) |
-
-An **accessor that throws** (the container is readable, one member throws when it is read; `chkReadable` does not call accessors, so this is caught where the member is read) is refused the same way and **its exception text is never passed on**, since the text is chosen by your object and may contain secrets: `invalid opt.<member>` (constructor), `invalid option.<member>` (`instance`, `transaction`, `returnList`, `autoInsert` of the second argument), `invalid pk` (`selectByPk`), `invalid opt.type` / `invalid tabs` (`genModelsByTabs`), `invalid option` (`genModelsByDB`, which cannot tell which member), and for a primary key that throws when it is read the message of a refused key (`invalid id: not a string or finite number at …`).
-
-A value **inside** your data that cannot be read (an `id` property, a member of a row or an array item that is itself a revoked `Proxy` or a throwing getter) fails while your data is copied. The copy step does not tell the top level from a nested value, and it does not tell "cannot be read" from "cannot be copied" (a `Date` whose prototype is `null`, a structure nested too deep): every failure of the copy is `invalid data: must be a readable value`, with the same path as the top level (`error` event once, `data` = `null`, the promise rejects, nothing is written, no key is generated). What happens **after** the copy (a getter on the prototype that is read later, the `message` of an `Error` value …) keeps its existing path: an exception thrown by your object is handed back after masking (the text is your object's, not guaranteed by this package). Checking and generating happen before anything is written: `genModelsByTabs` reads all of `tabs` first, so a refused table leaves no folder and no file behind.
-
-### Breaking changes: input that cannot be read
-
-| Input | before | now |
-|---|---|---|
-| `opt.<name>` that cannot be read (see the table) | the constructor used the default value silently | the constructor throws `invalid opt.<name>: must be a readable value` |
-| `opt` that cannot be read | the constructor threw the original exception (`Cannot perform 'get' on a proxy that has been revoked`) | `invalid opt: must be a readable value` |
-| `option` that cannot be read (every function that takes it) | rejected with the original exception text and **no `error` event** | rejects with `invalid option: must be a readable value`, `error` event once, `data` = `null` |
-| `opt.<name>` that is an accessor and throws | the constructor threw the original exception text | the constructor throws `invalid opt.<name>: must be a readable value` (no original text) |
-| `option.instance`, `option.transaction`, `option.returnList`, `option.autoInsert` that throws when read | rejected with the original text and **no `error` event** (`select`, `selectByPk`, `delAll`, `del`, `insert`, `insertBulk`, `save`) | rejects with `invalid option.<member>: must be a readable value` (no original text), the `error` event is emitted once (`data` = `null`) |
-| `data` that cannot be read | rejected with the original exception text, **no `error` event** (it failed while the data was copied) | rejects with `invalid data: must be a readable value`, `error` event once, `data` = `null` |
-| a value **inside** `data` that cannot be read or copied (an `id` property, a member of a row, an array item, a `u8a` field that is a revoked `Proxy` or a throwing getter; a `Date` with a `null` prototype; a structure nested too deep) in `insert`, `insertBulk`, `save`, `del` | rejected with the original exception text (e.g. `Cannot perform 'IsArray' on a proxy that has been revoked`, `Maximum call stack size exceeded`), **no `error` event**; an array whose first item is such a getter and which has exactly one item already gave `invalid data` (and the `error` event) while the same getter in an array of two items gave the original text | rejects with `invalid data: must be a readable value`, `error` event once, `data` = `null`, whatever the position and the length of the array |
-| `pk` that cannot be read | `selectByPk` rejected with the original text and no `error` event | rejects with `invalid pk: must be a readable value`, `error` event once |
-| `pk` that is a wrapper (`new String(…)`, `new Number(…)`), also one whose `valueOf` throws | the primitive value was used (the row was returned); a throwing `valueOf` rejected with `invalid pk` | `null`: the wrapper is not unwrapped and `valueOf` is not called |
-| `genModelsByDB(option)` with an `option` that cannot be spread (revoked proxy, throwing trap or getter) | threw the original exception | throws `invalid option: must be a readable value` |
-| `genModelsByTabs` with `fd`, `tabs`, a field type or `opt` that cannot be read, or a getter that throws in them | used the default folder, produced nothing, wrote `[object Object]` as a type, or threw the original exception; tables before the failing one were already written | throws `invalid fd` / `invalid tabs` / `invalid opt` / `invalid opt.type: must be a readable value` before any folder or file is created |
-| a primary key that throws when it is read (getter on the prototype) in `insert`, `insertBulk`, `save` | rejected with the original exception text (`save`: the whole call) | refused like any key that is neither a string nor a finite number (`invalid id: not a string or finite number at …`; `save`: that row `ok: 0`), without the original text |
-
-- **Who is affected**: only code that passes such values (revoked proxies and throwing getters); every readable input behaves as before.
-- Not changed: `select` and `delAll` (the condition check of `wsemi` reports `invalid find: an exception was thrown while reading the condition`).
-
-### Breaking changes: a date string must name a date that exists and a time from `00:00:00` to `23:59:59`
-
-JavaScript (and `moment`, used for `DATEONLY` columns) reads a date that does not exist as a later one (`2024-02-30` becomes `2024-03-01`) and `24:00` as the next day. Such strings are now refused in conditions and on write. On write this covers every notation that was accepted (ISO 8601 with or without a time zone, `2024/02/30`, `02/30/2024`, `30 Feb 2024`, two digit years, ...), as a string or a `String` object, and for `DATE` columns any value that `new Date` converts through such a string. Numbers and `Date` objects are not affected.
-
-| where | before | now |
-|---|---|---|
-| `select`, `delAll` on a `DATE` column; `cvFind` with any `dateNoTz`; `toFloating` | `{ d: '2024-02-29T24:00:00Z' }` was compared with `2024-03-01T00:00:00Z` (`toFloating` returned that wall clock time); dates that do not exist were already refused | rejects `invalid find: value [...] does not match column type [date] at [...]` (`toFloating` returns `null`) |
-| `insert`, `insertBulk`, `save` on `DATE` and `DATEONLY` columns | `'2023/02/29'` or `'2024-02-29 24:00'` were stored as a later day, and so was `'2024-02-30T00:00:00Z'` on `DATE` columns (`DATEONLY` columns already refused it) | the whole batch rejects `invalid data: date is not a valid time in years 1-9999 at [data[i].column]`, nothing is written |
-
-Write `2024-03-01T00:00:00Z` for the end of `2024-02-29`.
-
-### Breaking changes: `ctx.dateNoTz: 'local'` converts with `wsemi` and refuses a host time zone without a usable name
-
-`'local'` now converts a string without a time zone with `time2msTZ` of `wsemi` (offsets taken from `Intl`) instead of building a `Date` from local fields and reading the fields back. Rules are unchanged: a skipped time is rejected, a repeated time takes the earlier one, the years 1 to 99 are rejected, and the instant must fall in the years 1 to 9999 in UTC. Compared with the previous version on all 418 time zones of the runtime (639,080 strings around every change of offset from 1850 to 2100, plus random times of the years 100 to 9999), the results are the same except in the two cases below. `select` and `delAll` of this package do not use `'local'` and are not affected.
-
-| where | before | now |
-|---|---|---|
-| `cvFind` with `dateNoTz: 'local'` when the host time zone has no usable name (`TZ` set to a name or a POSIX string that the runtime does not recognise: `Intl` reports `Etc/Unknown` and `Date` falls back to UTC) | the wall clock time was read as UTC | rejects `invalid find: value [...] does not match column type [date] at [...]` |
-| `cvFind` with `dateNoTz: 'local'`, a few changes of offset (seen around 1943-03-29 in Africa/Tunis, 1944 in Europe/Riga and Europe/Simferopol, 1976-04 in Africa/El_Aaiun, and 2040 to 2086 in Asia/Gaza and Asia/Hebron) | the result could depend on the dates the same process had converted before: a skipped time could be accepted and an existing time rejected | the answer of the time zone database, the same in every process |
+## 定位
+以MSSQL或SQLite為後端之w-orm系列資料庫操作套件
+
+## 何時用 / 不適用
+- 適用:以 SQL Server(MSSQL)或 SQLite 檔為後端,依資料表定義檔(models)以 w-orm 系列共用之函數存取
+- 適用:需交易(`genTransaction`),或要由既有資料庫反向產生 models(`genModelsByDB`)
+- 不適用:PostgreSQL 請用 w-orm-postgresql,MongoDB 請用 w-orm-mongodb,Access `.mdb` 請用 w-orm-mdb
+- 不適用:無資料表結構之文件或鍵值儲存,請用 w-orm-lmdb、w-orm-level 或 w-orm-lowdb;只要由既有資料庫產生 models 檔而不操作資料請用 w-auto-sequelize
+
+## API 一覽
+<!-- wpt:api:start files=WOrmReladb.mjs -->
+
+| 名稱 | 參數 | 說明 |
+| --- | --- | --- |
+| WOrmReladb | [opt], [opt.url], [opt.storage], [opt.useEncryption], [opt.db], [opt.cl], [opt.fdModels], [opt.modelType], [opt.logging], [opt.logDetail], [opt.funLog], [opt.pk], [opt.autoGenPk], [opt.useStable] | 操作關聯式資料庫 |
+
+<!-- wpt:api:end -->
 
 ## Before Installation
 > If you need to use encrypted sqlite, you need to manually install `@journeyapps/sqlcipher`, as follows:
@@ -582,6 +41,33 @@ Write `2024-03-01T00:00:00Z` for the end of `2024-02-29`.
 
 ```alias
 npm i w-orm-reladb
+```
+
+## 用法
+
+以下以 SQLite 為例,於本機建立 `./demo.sqlite` 與 `./demo-models/`,免任何前置服務。實例之方法為 `select(find, option)`、`selectByPk(pk, option)`、`insert(data, option)`、`insertBulk(data, option)`、`save(data, option)`、`del(data, option)`、`delAll(find, option)`、`createStorage()`、`genModelsByDB(option)`、`genModelsByTabs(fd, tabs, opt)`、`init()`、`genTransaction()`,並發出 `change`、`error` 事件。`genModelsByDB` 之資料庫種類、主機、埠、帳密與 SQLite 檔位置須於其 `option` 給定,不沿用建構時之 `opt.url`、`opt.storage`。
+
+下例用 JSON 格式之 models(`modelType: 'json'`);預設之 `js` 格式為 CommonJS 模組,放在 `package.json` 為 `"type": "module"` 之專案內會載入失敗。
+
+```js
+import WOrm from 'w-orm-reladb'
+
+let opt = { url: 'sqlite://:', storage: './demo.sqlite', db: 'worm', cl: 'users', fdModels: './demo-models', modelType: 'json' }
+let wo = WOrm(opt)
+
+//依資料表定義產生 ./demo-models/users.json, 再建立資料表
+wo.genModelsByTabs(opt.fdModels, { users: { id: { type: 'STRING', pk: true }, name: 'TEXT', value: 'DOUBLE' } }, { type: 'json' })
+// => generate file: { name: 'users', type: 'json' }
+await wo.createStorage()
+
+console.log(await wo.insert({ id: 'peter', name: 'Peter', value: 123 }))
+// => { n: 1, nInserted: 1, ok: 1 }
+console.log(await wo.selectByPk('peter'))
+// => { id: 'peter', name: 'Peter', value: 123 }
+console.log(await wo.select({ value: { $gt: 100 } }))
+// => [ { id: 'peter', name: 'Peter', value: 123 } ]
+console.log(await wo.del({ id: 'peter' }))
+// => [ { n: 1, nDeleted: 1, ok: 1 } ]
 ```
 
 #### Example for mssql
@@ -2447,3 +1933,564 @@ test()
 //     });
 // };
 ```
+
+## Behaviour and breaking changes
+
+### `insert` with `option.returnList`
+
+An aggregate count answers "how many rows were new", but not **which ones** — and the latter is what deduplication actually needs, when only new rows should trigger an expensive downstream action. Setting `returnList` hands back the per row verdict that `insert` already computes internally:
+
+```alias
+let rs = await w.insert(data, { returnList: true })
+// => [ { n: 1, nInserted: 1, ok: 1 }, { n: 1, nInserted: 0, ok: 1 }, ... ]
+let fresh = data.filter((v, k) => rs[k].nInserted === 1)
+```
+
+The returned array is the same length as the input and in the same order. Each element carries `n: 1` and `ok: 1` — any failure in `insert` is a batch level error and rejects, so a per row element never reports a failure. `rs.filter(v => v.nInserted === 1).length` equals the `nInserted` of the default aggregate form, and invalid input returns `[]` instead of the aggregate empty result.
+
+The switch is static: the shape is decided solely by the value you write at the call site, never by the data or by what happened at run time. Treat the two values as two separate contracts and do not share result handling code between call sites that use different ones.
+
+### `insert` and `insertBulk`
+
+Both write rows that do not yet exist, and both return `{ n, nInserted, ok }`. They differ in what happens on a conflict, so `insertBulk` is **not** a faster `insert`:
+
+| Situation | `insert` | `insertBulk` |
+|---|---|---|
+| Primary key already exists | that row is skipped, the batch still returns `ok: 1` | the whole call **rejects, and not a single row is written** |
+| Duplicate primary keys inside one batch | only the first one counts toward `nInserted` | treated as a conflict, the whole call rejects |
+| `nInserted` | rows actually inserted, `0 ≤ nInserted ≤ n` | equals `n` whenever the call succeeds |
+| Use it for | ordinary writes against a table that may already hold data | bulk import where no conflict is expected |
+
+With no conflict the two are indistinguishable, so you may swap them under that assumption — and if the assumption is wrong, `insertBulk` tells you by rejecting rather than silently skipping.
+
+`insertBulk` is considerably faster here, because `insert` has to write row by row to report an exact `nInserted` (measured on this machine, Windows 11 / Node 24 / sequelize 6):
+
+| Rows | sqlite `insert` → `insertBulk` | mssql `insert` → `insertBulk` |
+|---|---|---|
+| 1000 | 5549 ms → 25 ms (226x) | 6802 ms → 190 ms (36x) |
+| 5000 | 29825 ms → 50 ms (592x) | 44116 ms → 489 ms (90x) |
+
+The all-or-nothing guarantee is provided by a transaction, not by the batch statement alone: mssql splits a large batch into several statements because of its bind parameter limit, so without one an interrupted batch would leave earlier rows behind. When you pass `option.transaction`, a SAVEPOINT is used instead, so a failure rolls back only this call and leaves the rest of your transaction untouched.
+
+### Closed instances
+
+`init()` hands you an instance you can share across calls through `option.instance`, and `instance.close()` ends it. Once closed, **every function rejects immediately** with a message naming the closed state — including `selectByPk`, which does not fall back to its usual `null`. This matters because a closed instance and "no such row" would otherwise look identical, and a deduplication caller reading that as "not present yet" would re-run the whole batch downstream. Do not keep using an instance after closing it; call `init()` again for a new one.
+
+Note also that a plain call made without `option.instance` opens and closes its own connection, so it ends any instance you are holding. Do not mix the two styles against the same `WOrmReladb` object.
+
+### Condition (`find`) whitelist for `select` and `delAll`
+
+`select(find)` and `delAll(find)` accept the same series wide whitelist (shared with the other `w-orm-*` packages through `cvOrmFind` of `wsemi`) and translate it through one function, so **the rows `delAll` deletes are exactly the rows `select` returns** for the same `find`. Anything outside the whitelist **rejects as a whole** (and emits `error`) before the model files are loaded and before a connection is made or any SQL is sent: nothing is ignored, reinterpreted or deleted. The error message is `invalid find: <reason> at [<path>]`; the shared whitelist check never echoes the offending value (the column type check described below may quote it).
+
+| Form | Meaning |
+|---|---|
+| `find` omitted, `undefined` or `{}` | all rows (for `delAll`: **every row is deleted**, see below) |
+| `{ col: value }` | equality; several columns are combined with AND; the value is a string (no NUL, no lone surrogate), a finite number, a boolean, a valid `Date`, or `null` (`IS NULL`) |
+| `$eq` `$ne` `$gt` `$gte` `$lt` `$lte` | comparison with a scalar (`null` only for `$eq` / `$ne`); several operators on one column are combined with AND |
+| `$in` `$nin` | an array of scalars (no `null`); `$in: []` matches nothing, `$nin: []` rejects |
+| `$and` `$or` | a non empty array of non empty condition objects, **at most 999 items** (SQLite fails at 1000 flat items; 999 is the shared limit for the packages running on SQLite) |
+
+Limits: nesting depth 32, `$in` / `$nin` at most 10000 values, at most 100000 nodes, column names of 1 to 128 characters matching `^[\p{L}_][\p{L}\p{M}\p{N}_]*$` (so no dots, quotes, hyphens, spaces or a leading `$`).
+
+Everything else rejects, among them: a `find` that is not a plain condition object (`null`, an array, a string, a number, a boolean, a function, a `Date`, a `RegExp`, a `Map`, a class instance …, which are **never** treated as `{}`), `$not` `$nor` `$regex` `$options` `$exists` `$where` `$expr` `$like` `$ilike` and any other operator, `$and` / `$or` inside a column, sequelize `Op` symbols, a `RegExp` value, an array as a column value (write `$in`), `undefined`, functions, symbols, `BigInt`, `Buffer`, `NaN`, `±Infinity` and invalid `Date` values, symbol keys, getters and non enumerable keys, sparse arrays or arrays with extra properties, empty operator objects, empty `$and` / `$or` or a `{}` inside them.
+
+On top of the whitelist this package checks, and rejects what cannot be translated with its meaning intact: values that do not fit the column type (for example `'abc'` or `'1e3'` against an integer column, a decimal string with more fractional digits than the column's scale, a date string without a time zone such as `'2020-01-01'` — use a `Date`, an epoch number or `'2020-01-01T00:00:00Z'` — or an integer beyond `Number.MAX_SAFE_INTEGER`, which should be passed as a decimal string instead) and column names that the model does not list (see below).
+
+Differences from MongoDB you should know: `NULL` follows SQL three valued logic, so `$ne` and `$nin` do not match rows whose column is `NULL`. To say it explicitly use the portable forms (they return the same rows on every `w-orm-*` package): leave `NULL` out with `{ $and: [{ f: { $ne: null } }, { f: { $ne: x } }] }`, or keep it with `{ $or: [{ f: null }, { f: { $ne: x } }] }`. Equality and comparison of strings follow the database collation (sqlite compares binary and is case sensitive, the default collation of mssql is case insensitive), and there is no pattern matching: to search for a substring, `select` and filter in memory.
+
+**`delAll` needs care.** `delAll()`, `delAll(undefined)` and `delAll({})` delete every row without asking; only a condition makes it a partial delete. Use it sparingly and prefer `del` for single rows; a `find` that is not a condition object rejects instead of deleting everything. Check what a condition matches with `select(find)` first. If the condition comes from a variable that may be `undefined`, `null` or an empty array, decide that yourself before calling: `undefined` values and `$nin: []` reject (they are never ignored), `$in: []` matches nothing.
+
+Column names in a `find` must match the model exactly: the attribute name, or the database column name (`field`) of exactly one attribute. Any other spelling is rejected with `unknown column name`: a different letter case, full width forms, a column the model does not list (sqlite's hidden `rowid` included) or a virtual attribute. Databases resolve identifiers with their own collation rules (the default collation of mssql treats `id`, `ID`, `ＩＤ`, `id ` and `ɪd` as the same column) and the ORM rewrites names before they reach the database, so a spelling that is not an exact match could slip past the type checks above (`{ VALUE: { $lt: 'abc' } }` used to delete every non `NULL` row on sqlite); the error message suggests the closest name. Names that the ORM rewrites or re-interprets are rejected with `unsupported column name`: names outside the grammar above, names that are members of `Object.prototype` (such as `constructor`, `valueOf`), an attribute whose `field` is set but is not a string, or whose database column name is empty, contains quote characters, brackets or dots, or starts and ends with `$`; an attribute whose column is also the name of another attribute, and an attribute that shares its column with an attribute defined later (only the last one defined of a shared column is accepted), are rejected as `ambiguous column name`, because the ORM would serialize the value with the type of the other attribute, or the type of the column is decided by another one. The `attrs` you hand to `cvFind` must be the `rawAttributes` of the model that runs the query (a plain object without symbol keys and with enumerable keys only), otherwise `cvFind` throws `invalid ctx`. `delAll` is also refused for a model whose `defaultScope` has `limit`, `offset`, `group`, `having`, a non-empty `include`, or a `where` that uses `Op.and` (`select` and `delete` would not touch the same rows). The model must therefore list every column you query (a model generated by `genModelsByTabs` does). A name that matches nothing is rejected before the database is reached, an empty `$in` included (`delAll({ misspelled: { $in: [] } })` rejects instead of matching nothing silently). A `DATE` value (a `Date`, an epoch number, truncated to whole milliseconds, or an ISO string with a time zone) must fall in the years 1 to 9999 (UTC) and is always sent as a `Date`.
+
+A primary key value whose type does not fit the primary key column (for example `'abc'` or `12.4` for an integer key; a number for a string key is converted to its string form instead) is an invalid key: `selectByPk` returns `null`, `del` reports that row with `ok: 0`, and `insert`, `insertBulk` and `save` reject without writing anything. A string key with a lone surrogate or a NUL is refused as well, with a different outcome for `save` (that row only gets `ok: 0`), see "Well formed strings" below.
+
+Model files are only read, never rewritten; an `id` column that lacks `primaryKey: true` is treated as the primary key in memory.
+
+### Breaking changes: condition whitelist
+
+The condition syntax was cut down to the whitelist above (series wide, issue "condition whitelist"). The "before" column is what the previous release (1.1.9) did, checked by running it on sqlite against six rows; there is no transition period.
+
+| `find` | before (1.1.9) | now |
+|---|---|---|
+| `null`, `[]`, `[{ id: 'a' }]`, a string, a number, `true`, a function, a `BigInt`, a `Symbol`, a `Proxy` around `{}` as the whole `find` | `select` returned **every row** and `delAll` **deleted every row** (treated as `{}`) | rejects: `invalid find: condition must be a plain object …` (a `Proxy` around `{}`: `an empty find must be an ordinary object`) |
+| `$not`, `$nor`, `$exists` | supported | rejects (`unsupported operator`); express it with `$ne` / `$nin` / `$and` / `$or` (see the portable forms above) |
+| `$regex` with `$options`, a `RegExp` value | literal substring match through `LIKE` | rejects; `select` and filter in memory |
+| an array as a column value, `{ col: [1, 2] }` | treated as `$in` (a `null` inside included) | rejects: `array value is not supported, use $in`; write `{ col: { $in: [1, 2] } }` |
+| sequelize `Op` symbols as keys (`Op.or`, `Op.in`, `Op.between`, `Op.like`, `Op.and`, `Op.not` …) | accepted | rejects: `symbol key is not allowed` |
+| `null` inside `$in` | accepted (`IN (…) OR IS NULL`) | rejects; use `{ $or: [{ col: null }, { col: { $in: […] } }] }` |
+| `null` inside `$nin` | accepted (`NOT IN (…) AND IS NOT NULL`) | rejects; drop the `null`: `{ col: { $nin: […] } }` already skips `NULL` rows (SQL three valued logic); for `$nin: [null]` alone use `{ col: { $ne: null } }` |
+| `$nin: []` | matched **every row** (`delAll` deleted all) | rejects |
+| `$and: [{}]`, `$or: [{}]` | matched **every row** | rejects: `empty condition` |
+| a getter or non enumerable property, an array with extra properties, a string with a lone surrogate | accepted (the getter was called) | rejects |
+| a `Buffer` value on a column the model does not classify (for example `BLOB`) | accepted (`= X'…'`) | rejects: `unsupported value type` |
+| a string containing NUL | database error | rejects |
+| `$and` / `$or` with 999 items | `select` failed on sqlite with `Expression tree is too large` while `delAll` went through | accepted (the translation turns long lists, and columns listed side by side, into balanced trees, so nesting and length do not add up to the database limits), the limit is 999 items |
+| `$and` / `$or` with more than 999 items | database error on sqlite | rejects before the database is reached |
+| `$in` / `$nin` with more than 10000 values | accepted | rejects |
+| a chain of 32 nested `$and` levels | rejects (`find is too deep`) | accepted (the limit is 32 levels) |
+| a column name outside `^[\p{L}_][\p{L}\p{M}\p{N}_]*$` (for example `p$x`) | accepted when the model listed that column | rejects: `unsupported column name` |
+| the same object repeated so that the condition expands exponentially | database error or the process ran out of memory | rejects: `condition is too large` |
+
+Known limit of `mssql`: SQL Server compiles a long chain of `<>` conditions on the same column in more than linear time (measured on SQL Server 2022: 998 conditions in a statement take well under a second, 1500 take about 2.4 s, 3000 about 10 s, 3992 about 25 s). The translation does not change this (a `$nin` list is expanded by SQL Server into the same chain), and the default `requestTimeout` of 15 s of the driver is reached at about 2800 conditions of that kind in one statement. Split such a condition into several calls of at most about a thousand conditions per statement.
+
+`select(null, connState)` and `delAll(null)` style calls must become `select({}, connState)` / `delAll({})` (or no argument). The options `ctx.escape` and `ctx.dialect` of `cvFind` are no longer used (they were only needed by `$regex`) and are ignored.
+
+### Dates on write: years 1 to 9999
+
+`insert`, `insertBulk` and `save` **reject** a `DATE` or `DATEONLY` value that is not a valid time in the years 1 to 9999, on every dialect. Why: sqlite stores a date as text (`'2026-01-01 00:00:00.000 +00:00'`), and a year outside the range gives text that does not sort like the time it stands for. `new Date(8.64e15)`, the usual "never expires" sentinel, is stored as `'275760-09-13 …'`, which sorts *before* `'3000-…'`, so `delAll({ d: { $lt: someDate } })` deleted it and `$gt` missed it. mssql (`datetimeoffset`, `date`) only covers years 1 to 9999 anyway and fails in the database; this package now refuses before sending, so both dialects behave the same.
+
+| Column | The value is checked as | Rejected examples | Accepted examples |
+|---|---|---|---|
+| `DATE` | the time it stands for (a `Date`, an epoch number, a date string, whatever `new Date(value)` accepts), by its UTC year | `new Date(8.64e15)`, `new Date(-8.64e15)`, `new Date('+010000-01-01T00:00:00Z')`, `'0000-12-31T23:59:59.999Z'`, `8.64e15` | `new Date('0001-01-01T00:00:00.000Z')`, `new Date('9999-12-31T23:59:59.999Z')`, `null` |
+| `DATEONLY` | the `YYYY-MM-DD` text that is actually stored (the calendar year of the host time zone for a `Date`) | the same values as above, `'+010000-01-01'`, `'0000-12-31'` | `'0001-01-01'`, `'9999-12-31'`, `'2026-06-15'` |
+
+The whole call rejects (`save` too: it does not turn this into a per row `ok: 0`) and **nothing is written**, even for the valid rows of the same batch. The error is emitted once as the `error` event before the promise rejects, and no `change` event is emitted. The message never quotes the value, it names the position and the column of the first offender (in the order the model lists its attributes):
+
+```alias
+invalid data: date is not a valid time in years 1-9999 at [data[1].expireAt]
+```
+
+For a "never expires" marker write `null` (the usual choice, and `{ expireAt: null }` is queryable), or `new Date('9999-12-31T23:59:59.999Z')`.
+
+A value that is not a valid time at all is rejected the same way: `new Date(NaN)`, `NaN`, `Infinity`, `''`, `false`, `'garbage'`, an epoch beyond ±8.64e15, a `BigInt` or a `Symbol` (only `0`, the epoch, is a valid falsy value). sqlite would store the text `Invalid date`, which sorts after every year, so `$gt` and `delAll` would match it by mistake, and mssql fails in the database. Objects that sequelize converts more than once (`Date` subclasses, `new Number(…)`, arrays, objects with their own `valueOf` / `toString`) are evaluated once and replaced in the copy of your data by the checked value, so what is checked is exactly what is stored. `Sequelize.fn` / `literal` / `col` values are SQL expressions you chose and are not checked. Only the value given for the attribute is checked: a custom `set` function of the model that rewrites it afterwards is not.
+
+**Rows written before this version are not migrated or read differently.** A row that already holds an out of range date (sqlite text such as `275760-09-13 …`, `-271821-…`, `10000-…`, `0000-…`) still sorts wrongly: conditions on that column can match it by mistake or miss it, and `delAll` follows the same comparison. Clean it up yourself, for example by reading the rows without a date condition and writing `null` (or the 9999 value above) over the stored text:
+
+```alias
+let rows = await w.select({})
+// sqlite returns the stored text; a well formed date starts with a 4 digit year from 0001
+let bad = rows.filter((v) => typeof v.expireAt === 'string' && (!/^\d{4}-/.test(v.expireAt) || v.expireAt.startsWith('0000-')))
+await w.save(bad.map((v) => ({ id: v.id, expireAt: null })))
+```
+
+### Breaking changes: dates on write
+
+Checked by running the previous release (1.1.10) on sqlite.
+
+| Written value (`DATE` / `DATEONLY` column) | before (1.1.10) | now |
+|---|---|---|
+| `new Date(8.64e15)`, `new Date(-8.64e15)`, `8.64e15`, `-8.64e15`, `'+010000-01-01T00:00:00Z'`, `'0000-12-31T23:59:59.999Z'` | stored as the text `275760-09-13 …`, `-271821-04-20 …`, `10000-01-01 …`, `0000-12-31 …` (in a `DATEONLY` column `275760-09-13`, `Invalid date`, `10000-01-01`, `0000-12-31`) | `insert` / `insertBulk` / `save` reject as a whole (`invalid data: date is not a valid time in years 1-9999 at [data[i].column]`), nothing is written |
+| the same values on mssql | the database failed the conversion (`Conversion failed when converting date and/or time from character string.`): `insert` rejected but kept the valid rows before the offender, `insertBulk` rejected and wrote nothing, `save` resolved with `ok: 0` for that row and wrote the others | rejected before sending as a whole, nothing is written, with the same message |
+| years 1 to 9999 (`0001-01-01T00:00:00.000Z` … `9999-12-31T23:59:59.999Z`) | stored | stored (unchanged) |
+| `new Date(NaN)`, `NaN`, `''`, `false`, `'garbage'`, `1e16`, a `BigInt`, a `Symbol` | sqlite: stored as the text `Invalid date` (it sorts after every year); mssql: the database failed the conversion | rejected as a whole, nothing is written (`0`, the epoch, stays valid) |
+
+`inDateRange` and `genDateChecker` are new exports of `src/cvFind.mjs`; the condition side (`select` / `delAll`) and the write side use the same range test.
+
+### `defaultScope` of a model: always combined with AND
+
+A model may carry a `defaultScope` (`{ defaultScope: { where: … } }` in its definition). The `where` of the scope is combined with AND with every condition this package sends to the database: the `find` of `select` and `delAll` (`scope AND find`), and the primary key condition of `selectByPk`, `del` and `save`. Only the `where` is covered: `insert`, `insertBulk` and `save` do not check the rows you write against the scope, and the other scope options (`limit`, `offset`, `group`, `having`, `include`) are applied by `select` and `selectByPk` only, while `del` and `delAll` ignore them (`delAll` refuses such a model, see below).
+
+sequelize merges the two `where` objects by `Object.assign` by default, so a key of your `find` replaced the same key of the scope, and a scope written as `Sequelize.literal(…)` or `Sequelize.where(…)` was **dropped completely**: `select` returned rows outside the scope and `delAll` deleted them. This package now creates its Sequelize instance with `define: { whereMergeStrategy: 'and' }` and sets the same strategy on the model it imports (a model that declares `whereMergeStrategy: 'overwrite'` in its own options would otherwise override the instance default; it is switched to `'and'` after the import), so the scope and the condition are always joined with AND, for every kind of scope `where`: plain keys, `Op.or`, `Op.and`, `Sequelize.literal` and `Sequelize.where`. `delAll` stays refused for a model whose `defaultScope` has `limit`, `offset`, `group`, `having` or a non-empty `include` (`select` and the delete would not touch the same rows), and, kept as it was, for a `where` that uses `Op.and` (with the AND merge described here `select` and the delete now do touch the same rows for that case; the refusal is kept for compatibility, and its message still carries the older wording).
+
+| Model `defaultScope.where` | before (1.1.13) | now |
+|---|---|---|
+| plain keys (`{ g: 'A' }`), `Op.or` | combined with AND (the condition built by this package has `Op.and` on top, so no key of the scope was replaced) | unchanged |
+| `Sequelize.literal(…)`, `Sequelize.where(…)` | the scope was ignored: `select` returned every row matching the `find`, `delAll` deleted rows outside the scope (also `selectByPk` and `del`) | combined with AND |
+| `Op.and` | `select` ignored the scope (`delAll` was refused) | `select` applies the scope (`delAll` is still refused) |
+| any scope, `save` of a primary key that already exists **outside** the scope | with `Sequelize.literal` / `Sequelize.where` the scope was ignored and the row was updated (`nModified: 1`); with the other scopes it failed | fails for every kind of scope: the pre-read does not see the row, `save` turns to an insert, the insert hits the existing key and the call ends with `ok: 0` and `can not save data[i].<pk> in 3 tries`; the row is not touched (with `autoInsert: false` it reports `nModified: 0`) |
+
+### Date conditions without a time zone: `ctx.dateNoTz` (`'local'`, `'floating'`) and `toFloating`
+
+This is for packages that sit on top of `cvFind` (`w-orm-mdb` does); `select` and `delAll` of this package never set it, so they keep rejecting a date string without a time zone. `cvFind(find, { attrs, dateNoTz })` accepts `undefined` (default), `'local'` or `'floating'`; anything else throws `invalid ctx: dateNoTz must be 'local', 'floating' or undefined, got [x]`.
+
+- `'local'` reads a string without a time zone (`2026-01-01T00:00:00`, or with a single space) in the **host time zone** and rejects the years 1 to 99 (kept from the time it was built on JavaScript's `new Date(y, …)`, which maps them to 1900 to 1999). The host time zone is the name `Intl.DateTimeFormat().resolvedOptions().timeZone` gives, read once per call of `cvFind`, and the conversion is `time2msTZ` of `wsemi`: a time that does not exist there (the hour skipped when daylight saving time starts, a skipped day) is rejected, a time that happens twice (when daylight saving time ends) takes the earlier one, and when the host time zone has no usable name (`Intl` reports `Etc/Unknown` when it does not recognise the `TZ` setting) every such string is rejected (see the breaking change below). It has a known defect for backends that keep wall clock times without any time zone (such as Jet): in a time zone behind UTC (the Americas, for instance) the sentinel `9999-12-31 23:59:59` becomes year 10000 in UTC, sorts before `2026-…` as text and is **matched by `$lt` today and deleted by `delAll`**, and using the sentinel as a condition value is rejected; in a time zone with daylight saving time (Berlin, Lord Howe) a wall clock time inside the skipped hour is normalised when the backend's rows are turned into local `Date` values. Use `'floating'` for such backends.
+- `'floating'` turns every `DATE` condition value (strings without a time zone, a `Date`, an epoch number, a string with a time zone; every element of `$in` / `$nin` too) into a **wall clock time** and sends that wall clock time as if it were UTC: a string without a time zone is taken as it is; a `Date`, an epoch number or a string with a time zone is first an instant and then read through its **local** fields (so `new Date(2026, 0, 1)` is always `2026-01-01T00:00:00Z`, whatever the host time zone). Years 1 to 9999 of the wall clock are accepted (`'local'` refuses 1 to 99); a time inside a skipped hour is valid; an ambiguous hour is compared by its wall clock (no "earlier one wins"). A date without a time (`'2026-01-01'`) is still rejected. Result: conditions that name the same wall clock time (a string without a time zone, or a `Date` / epoch built from the same local fields) give the same rows in every time zone (checked on 12 time zones, sqlite and mssql, 108 conditions each). A fixed instant such as `new Date('2026-01-01T00:00:00Z')` or an epoch constant is read through the host's local fields, so it names a different wall clock time in each time zone.
+- `toFloating(v)` (exported by `src/cvFind.mjs`) applies the same rule to a `Date`, an epoch number or a string and returns the floating `Date`, or `null` when the value is not acceptable (it never throws). The caller builds the `DATE` values of its in-memory table with it, so that conditions and data live in the same floating space.
+
+Three obligations of the caller, because breaking them silently returns or deletes the wrong rows: (1) **a floating `Date` is the result of the encoding, not an input**: `toFloating(toFloating(x))` and a `Date` read back from the table used as a `'floating'` condition shift the time a second time (not a no-op in any time zone but UTC); (2) **when `toFloating` returns `null`, reject the whole batch**; never store the original value or `NULL` instead (a `NULL` row is skipped by `$lt` / `$gt` and matched by `{ col: null }`, the very mistakes `'floating'` removes); (3) **use `'floating'` and `toFloating` together**: a table filled with ordinary dates and queried with `'floating'` (or the other way round) matches the wrong rows without any error.
+
+### Well formed strings: primary keys, written data and names
+
+A string with a **lone surrogate** (half of a UTF-16 surrogate pair; `s.isWellFormed()` is `false`) cannot be stored as it is: the database turns the lone half into U+FFFD (sqlite stores text as UTF-8), so different keys become one key. On sqlite `'a\uD800'`, `'a\uDC00'` and `'a\uFFFD'` are the same primary key: `insert` skipped the "duplicate", `save` overwrote the other row, `selectByPk` and `del` hit a row that was never meant (checked on the previous release, 1.1.12). The conditions of `select` and `delAll` have refused such strings for a long time; the write side and the primary key functions now apply the same standard, series wide (shared with the other `w-orm-*` packages through `chkOrmStr` and `chkOrmData` of `wsemi`). Everything below happens **before the model files are loaded, before a connection is made and before anything is read, written or deleted**, on the copy of your data that is used for writing (made when you call the function), and it does not depend on `opt.autoGenPk`: a bad key you supplied is never replaced by a generated one. U+FFFD itself and valid pairs (emoji, rare CJK characters) are well formed and accepted as before.
+
+| What | Refused |
+|---|---|
+| the primary key value (a string; a `new String(…)` wrapper is not a string, it is refused as a key, see *Primary keys you supply*) | a lone surrogate, and also `NUL` (`\u0000`), the same standard as a `find` |
+| every string value and key name inside the data of `insert`, `insertBulk` and `save` (nested objects, array items, `Map` / `Set` content, `Error` / `RegExp` text …), **whether or not the model has that column** | a lone surrogate (a `NUL` inside a value is not refused by this check) |
+| `opt.url`, `opt.db`, `opt.cl`, `opt.storage` | a lone surrogate: **the constructor throws** `invalid opt.<name>: string contains lone surrogate` (two different names would otherwise point to the same storage, for example two sqlite files) |
+| `opt.storage` of `sqlite` (only there) | a `NUL` (`\u0000`) and the literal `':memory:'`: the constructor throws `invalid opt.storage: …` (see *Breaking changes: `opt.storage` of sqlite*); a `NUL` in `opt.db`, `opt.cl` or in `opt.storage` of another dialect is not checked |
+
+| Function | What happens with a bad primary key or bad data |
+|---|---|
+| `insert`, `insertBulk` | the whole call rejects and **nothing is written**, the error is emitted once as the `error` event before the promise rejects, no `change` event |
+| `save` | **only that row** reports `{ n: 1, nInserted: 0, nModified: 0, ok: 0, err }` (also with `autoInsert: false`), the other rows are processed as usual; nothing is read or written for the bad row, and when every row is bad no connection is made at all |
+| `del` | only that row reports `{ n: 0, nDeleted: 0, ok: 0, err }`, the other rows are deleted as usual; only the primary key is checked, the other fields of the row you pass are not; when every row is bad no connection is made at all |
+| `selectByPk` | `null` (a closed instance still rejects first) |
+| `select`, `delAll` | unchanged: the condition check rejects with `invalid find: …` |
+
+The messages are fixed words and **never quote the value**; the position uses the index of the row in your array (`data[0]` when you pass a single object):
+
+```alias
+invalid id: string contains lone surrogate at [data[1].id]
+invalid id: string contains NUL at [data[1].id]
+invalid data: string contains lone surrogate at [data[1].meta.tags[0]]
+invalid data: string contains lone surrogate at [data[1].<invalid key>]
+invalid opt.cl: string contains lone surrogate
+invalid opt.storage: string contains NUL
+invalid opt.storage: must be a file path, an in-memory database is not supported
+```
+
+Per row the primary key comes before the data and a key name before its value; for `insert` / `insertBulk` the row with the smallest index is reported. The other error messages that used to quote the primary key do not any more (`invalid id[…]` and `type does not match pk column` now read `invalid data[<index>].<pk>…`; the `save` message after three failed tries names the position instead of the key).
+
+Known limits: a `new String('…')` inside the data that holds a valid pair is neither unwrapped nor refused (the check follows the characters you wrote; nobody should store wrapper objects); output of a custom `toJSON` / `toString` / `valueOf` is not inspected; a custom `set` function of the model that rewrites a value afterwards is not checked either.
+
+**Rows written before this version are not migrated or read differently.** On sqlite a lone surrogate written earlier was already replaced by U+FFFD by the database: the original text is gone, and the stored text is well formed, so nothing changes for those rows. mssql (`nvarchar`) kept the lone surrogate. To find such rows and remove them:
+
+```alias
+let bad = (await w.select()).filter((v) => typeof v.id === 'string' && !v.id.isWellFormed())
+// selectByPk(bad[0].id) is null and del reports it with ok: 0 from now on (invalid id); address the row through another column,
+// for example await w.delAll({ name: bad[0].name }) (a condition with a lone surrogate is refused as well), or clear the table with await w.delAll()
+```
+
+**Equal text on mssql.** On mssql the string comparison follows the database collation, and the default collation (for example `SQL_Latin1_General_CP1_CI_AS`) treats **well formed** strings such as `'a'`, `'a'` followed by an emoji and `'a'` followed by U+FFFD as equal (checked on SQL Server 2022: all three compare equal under the default collation and different under `Latin1_General_100_BIN2`). That is a property of the collation, like the case insensitivity already described above, not a malformed string, so this check cannot and does not change it, and `createStorage` still creates the tables with the database default collation. If keys or values must be compared exactly, create the table (or the column) with a binary collation such as `Latin1_General_100_BIN2`; be aware that this also makes the comparison case sensitive. sqlite compares binary and is not affected.
+
+### Breaking changes: well formed strings
+
+Checked by running the previous release (1.1.12) on sqlite (and on mssql where stated); there is no transition period.
+
+| Input | before (1.1.12) | now |
+|---|---|---|
+| `insert` of a row whose key has a lone surrogate (`'a\uD800'`) | sqlite: stored as `'a\uFFFD'`, or skipped as a duplicate when `'a\uFFFD'` already exists (`nInserted` short by one, `ok: 1`); mssql: stored with the lone surrogate, or skipped as a duplicate when a key that compares equal under the collation (such as `'a\uFFFD'`) exists | the whole call rejects, nothing written: `invalid id: string contains lone surrogate at [data[i].id]` |
+| `insertBulk` of such a row | sqlite: stored as `'a\uFFFD'`, or rejects as a duplicate key (`Validation error`) when it exists; mssql: stored with the lone surrogate, or `Validation error` when an equal key exists | rejects, nothing written (same message) |
+| `save` of such a row | sqlite: overwrote the row `'a\uFFFD'`; mssql: updated the row that compares equal (and replaced its stored key by the lone surrogate), or inserted a new row | that row `ok: 0` with the same message, the other rows are saved |
+| `del` of such a key | sqlite: deleted the row `'a\uFFFD'` (`ok: 1`); mssql: deleted the row that compares equal | that row `ok: 0` with the same message |
+| `selectByPk` of such a key | sqlite and mssql: returned the row `'a\uFFFD'` | `null` |
+| a key containing NUL | sqlite: `insert` stored it, while `insertBulk` rejected, `save` and `del` reported `ok: 0` and `selectByPk` rejected, all with a database error (`SQLITE_ERROR: unrecognized token`); mssql: `insert`, `insertBulk` and `save` stored the key with the NUL, `del` found nothing (`n: 0`) and `selectByPk` returned `null` | the same refusal as a lone surrogate (`invalid id: string contains NUL …`); a NUL inside a data value is not refused |
+| a lone surrogate in a string value or key name of the data, at any depth (also columns the model does not list, which sequelize drops silently) | stored as `U+FFFD` text (sqlite) or as it is (mssql), or dropped | `insert` / `insertBulk` reject as a whole, `save` marks that row `ok: 0` (`invalid data: … at [data[i].path]`) |
+| `opt.url`, `opt.db`, `opt.cl` or `opt.storage` with a lone surrogate | accepted (the storage path was converted, so two names could share one file) | the constructor throws `invalid opt.<name>: string contains lone surrogate` |
+| error messages of `insert`, `insertBulk`, `save`, `del` for a primary key of the wrong type | quoted the key value (`invalid data[0].id[12.4], type does not match pk column [id]`, `invalid id[NaN]`) | no value: `invalid data[0].id, type does not match pk column [id]` (`insert`, `insertBulk`, `save`), `invalid data[0].id` and `invalid data[0].id, type does not match pk column` (`del`) |
+
+`chkPkWf` and `chkWf` are new exports of `src/cvFind.mjs`; `normPk` keeps its signature and result shape (`{ kind, v }`) and now answers `{ kind: 'invalid' }` for a string with a lone surrogate or NUL.
+
+### Concurrency
+
+The scope of the atomicity guarantee, by range:
+
+| Range | Guaranteed | Provided by |
+|---|---|---|
+| Cross process — several processes against the same database | Yes | The database itself. `insert` and `save` write through single conditional statements, and the primary key unique constraint decides the winner. Independent of `opt.useStable`. |
+| Single process — several parallel calls in one process | Yes **when `opt.useStable` is `true`** (the default) | A built-in queue that runs one operation at a time. |
+| Single process, with `opt.useStable` set to `false` | **No** | — |
+
+**Do not issue parallel calls from one process while `opt.useStable` is `false`.** Each instance holds one shared connection, opened at the start of a call and closed at its end, so a second call running in parallel closes the connection the first one is still using. Measured on 30 parallel calls in a single process: sqlite raised `SQLITE_MISUSE: Database handle is closed` and rejected 12 of the batches, mssql reported `ConnectionManager.getConnection was called after the connection manager was closed!` as a per row failure; both ended with 29 of the 30 rows written, so writes are silently lost. Keep the default `true`, or serialize the calls yourself (for example `await` them one by one).
+
+Cross process was measured with 2 independent processes against the same 20 primary keys: `nInserted` summed to exactly 20 with 20 rows in the table, and with each process writing a different column to those keys all 40 operations returned `ok: 1` with both columns preserved on all 20 rows. sqlite was repeated over 6 rounds to rule out timing dependent `SQLITE_BUSY`. Platform: Windows 11, Node 24, sequelize 6, MSSQL 2022.
+
+### Diagnostic output: `opt.logDetail`, `opt.funLog` and `opt.logging`
+
+Everything this package prints goes through **one exit**: the shared diagnostic module of `wsemi` (`getDiag`, 1.9.31 or later; its JSDoc and rule R-DIAG-01 define the masking, the copy and the options, which are the same in every package that uses it). By default that exit writes only a fixed label and a short summary that holds **no data value, no primary key, no user identity, no error text of the back end and no path** — the console of a service is often collected by a log system, and a row's primary key (a user id or e-mail in downstream systems) or the text of a driver error must not end up there by accident. Connection strings and credentials (`opt.url`, the user name and the password, also as `user:password`, URL encoded, as `scheme://user:password@host` and as the value of `PRAGMA key`) and, for sqlite, the path of the database file are **never** printed, not even in the detailed forms below: they are replaced by `***`.
+
+| Option | Default | Effect |
+|---|---|---|
+| `opt.logDetail` | `false` | `true` prints the masked detail after the label: `console.log(label, detail)` — the error a subscriber threw (`change handler threw Error: …`), the original error when a model cannot be imported (`can not import model { state: 'error', msg: … }`), the full SQL of `opt.logging` (`sql Executing (default): SELECT …`), the generated file path. It can show data values and ids: **for debugging only**. Anything other than `true` is ignored. |
+| `opt.funLog` | none | A function `(label, safe, detail)`. When given, diagnostic output goes **only** to it, the console is not written. `label` is the fixed label, `safe` the summary without personal data (may be `undefined`; its keys are only `stmt`, `mode`, `cl`, `name`, `type`, `errType` and `errCode`), `detail` the full detail (the argument is absent when there is none), with credentials and the sqlite file path already replaced by `***`. Use it to mask and forward to your own logger. `detail` is a masked, bounded **copy** made by `wsemi`'s `maskDiagCopy` (see its JSDoc for the shapes and limits); no code of yours (getters, custom `inspect`) is run to build it. A `funLog` made by `wsemi`'s `genDiagFunLog` (as server adapters do) receives no `detail` at all. Anything but a function is ignored; a function that throws, or returns a promise that rejects, never affects the operation. |
+| `opt.logging` | `false` | `true` records the SQL that is executed. By default only the kind of statement is printed (`sql { stmt: 'SELECT' }`); the full SQL needs `logDetail` or `funLog`. |
+
+**Errors handed back to you.** What a function rejects with, the message of the `error` event and the `err` of a failed row (`save`, `del`) come from the back end, the driver, a model file or a getter of your data more often than from this package. In those values the credentials (the password when it has at least 4 characters, `user:password`, the credentials of a connection string, the value of `PRAGMA key`) are replaced by `***`: such a value is then a masked **copy** (still `instanceof` the same class, with its other fields), a value without credentials is the original object. A user name on its own and storage paths are not masked there, so `err.path` stays usable. The messages written by this package itself (`invalid find: …`, `invalid data[0].id, …`, `can not import model: …`, `instance is closed, …`) are fixed words and are handed back unchanged.
+
+**SQL records carry values.** `select`, `selectByPk`, `del` and `delAll` (and the read inside `save`) embed the values of the condition in the SQL text — `WHERE users.id = 'a@b.c'` — so the full SQL contains primary keys and column values. `insert`, `insertBulk` and the update of `save` use bind parameters (`$1`, `$2`, …) and the package keeps the sequelize option `logQueryParameters` off, so their values do not appear (checked on sqlite). That is why the full SQL is available only when you ask for it twice (`logging: true` together with `logDetail: true` or `funLog`), and why it is meant for debugging, not for production.
+
+What is printed by default:
+
+| Where | Before (1.1.15 and earlier) | Now |
+|---|---|---|
+| a `change` or `error` subscriber throws | `console.log(err)`: the whole error, including whatever the subscriber put in its message | `change handler threw { mode: 'insert', errType: 'Error' }` — the operation, the error class (built-in classes and sequelize's, such as `SequelizeUniqueConstraintError`; others are `Error`), and a machine code from the declared sets (system codes such as `ENOENT`, sqlite `SQLITE_…`, mysql `ER_…`, mssql `ELOGIN` and listed error numbers such as `2627`, SQLSTATE such as `23505`) when there is one |
+| a model cannot be imported (file missing or throwing, database unreachable) | `console.log({ state: 'error', msg: <the original error> })`, with file paths, driver text, host and login | `can not import model { cl: 'users', errType: 'Error' }`. **To see the original error, set `logDetail: true`** (or read it from `funLog`). The reject message `can not import model: …` is unchanged. |
+| `opt.logging: true` | sequelize wrote the full SQL with `console.log` | `sql { stmt: 'SELECT' }` per statement |
+| `sqlcipher` does not support transactions | a fixed line | the same fixed line |
+| the constructor throws for an invalid `opt.url` | `…, opt.url[mssql://user:password@host]` (the password in the message) | `…, opt.url[mssql://***]` (same prefix, same `Error`; only the scheme is shown; see the breaking changes below) |
+| `genModelsByTabs` | `generate file:  <path>`, `save file catch <error>` | `generate file: { name: 'users', type: 'js' }`, `save file catch { name: 'users', type: 'js', errType: 'Error', errCode: 'EISDIR' }` |
+| `genModelsByDB` (needs `w-auto-sequelize` 1.0.52 or later) | sequelize's default logger wrote the full SQL of every table-structure query with `console.log`; when the list of tables or the foreign keys could not be read, `console.error(err)` wrote the whole error and the models were still generated | nothing on success; with `logging: true` one `genModelsByDB sql { stmt: 'SELECT' }` per statement (stdout); on failure one `genModelsByDB tables catch { errType: 'SequelizeConnectionError', errCode: 'SQLITE_CANTOPEN' }` or `genModelsByDB foreign keys catch { … }` (stderr, as before); since `w-auto-sequelize` 1.0.53 the promise then **rejects** (see "Breaking changes: `genModelsByDB` rejects on failure") |
+
+```alias
+// production: only labels and summaries on the console
+let w = WOrmReladb({ url })
+
+// debugging: the former detail, credentials still masked
+let wd = WOrmReladb({ url, logging: true, logDetail: true })
+
+// forward everything to your own logger, masking what you must
+let wf = WOrmReladb({
+    url,
+    logging: true,
+    funLog: (label, safe, detail) => {
+        logger.info({ label, safe }) // safe holds no personal data
+        // `detail` has full text, keys and values: mask it before it leaves your process
+    },
+})
+```
+
+`genModelsByDB` takes the same three options. By default it **inherits** the `logging`, `logDetail` and `funLog` given to the constructor; the `option` passed to a single call overrides them for that call (`logging` and `logDetail` must be booleans, `funLog` a function; anything else is ignored and the constructor's setting stays). Its labels carry the prefix `genModelsByDB ` (`genModelsByDB sql`, `genModelsByDB foreign keys catch`, `genModelsByDB tables catch`), and everything goes through the same exit, so the connection string `opt.url`, the credentials given to the constructor and those given to the call (`username`, `password`, and for sqlite the `storage` path, in the form you gave it and resolved) are masked as well, also in `detail`. What it rejects with is what `w-auto-sequelize` rejects with: its own fixed messages (`need username`, …) unchanged, back end errors with the call's credentials masked by `w-auto-sequelize`:
+
+```alias
+let w = WOrmReladb({ url, fdModels: './models', logging: true, funLog: (label, safe, detail) => { /* … */ } })
+
+// inherits logging and funLog from the constructor
+await w.genModelsByDB({ dialect: 'mssql', host, port, username, password })
+
+// this call only: no SQL records
+await w.genModelsByDB({ dialect: 'mssql', host, port, username, password, logging: false })
+
+// this call only: a different receiver
+await w.genModelsByDB({ dialect: 'mssql', host, port, username, password, funLog: (label, safe, detail) => { /* … */ } })
+```
+
+A `funLog` given at the constructor cannot be switched off for a single call (`null` counts as not given); give a different function instead.
+
+### Breaking changes: diagnostic output
+
+Only what is printed changes. The values a function resolves or rejects with, their timing, and the `change` and `error` events are the same as before.
+
+- The detailed console output listed above is now opt-in (`opt.logDetail`).
+- `opt.logging: true` no longer prints the SQL text by default: **to see the full SQL add `logDetail: true`, or read it from `funLog`**. By itself `logging: true` now prints only the kind of statement. It is passed to sequelize as a function, so the sequelize warning `SEQUELIZE0002` about `logging: true` is gone as well.
+
+  ```alias
+  // before (1.1.15 and earlier): full SQL on the console, ids and column values included
+  WOrmReladb({ url, logging: true })
+
+  // now: the same output, asked for explicitly (credentials in it are masked)
+  WOrmReladb({ url, logging: true, logDetail: true })
+  // or receive it yourself: funLog('sql', { stmt: 'SELECT' }, 'Executing (default): SELECT …')
+  WOrmReladb({ url, logging: true, funLog: (label, safe, detail) => { /* … */ } })
+  ```
+- The constructor still throws an `Error` for an invalid `opt.url`, with the same message prefix as before (`no dialect in opt.url`, `invalid dialect in opt.url`, `invalid username or password in opt.url`, `invalid username in opt.url`, `invalid password in opt.url`, `invalid host in opt.url`, `invalid port in opt.url`), but the quoted `opt.url[…]` no longer carries the user name or the password (the message goes to stderr when nothing catches it). Since the shared diagnostic module (next section) it shows only the scheme: `<scheme>://***`.
+- The summary may name the table (`cl`, or the table names you pass to `genModelsByTabs`) and the error class and machine code (`errType`, `errCode`): they are schema and program identifiers that are also part of the reject messages, so do not put personal data into table names. A user name on its own is masked only when it has at least 3 characters (shorter ones would blot out unrelated text); `user:password` and the connection string are always masked.
+- `genModelsByDB` (with `w-auto-sequelize` 1.0.51 or later) no longer lets sequelize's default logger write the table-structure queries, and its failures to read the tables or the foreign keys are no longer written as a whole error object with `console.error`: both go through the exit described above (labels `genModelsByDB sql`, `genModelsByDB foreign keys catch`, `genModelsByDB tables catch`; the two failure labels still go to stderr). What it resolves with on success and the generated model files are the same as before. What happens on a failure to read the tables or the foreign keys changed later, with `w-auto-sequelize` 1.0.53: it rejects now instead of being "only reported" (see "Breaking changes: `genModelsByDB` rejects on failure" below).
+- Not covered: sequelize prints a few fixed warnings itself (for example about `UNSIGNED` columns on sqlite).
+
+### Breaking changes: shared diagnostic module (wsemi)
+
+The masking and the diagnostic exit written for this package are replaced by the shared module of `wsemi` (1.9.31 or later; `w-auto-sequelize` 1.0.52 or later). Options and labels are the same; the following changes:
+
+- **The constructor's error no longer shows the host.** The quoted `opt.url[…]` is `<scheme>://***` when the scheme is one of `mssql`, `sqlite`, `mysql`, `mariadb`, `postgres` (any case; the listed lower case form is shown), otherwise `***` (also without `://`). Example: `invalid port in opt.url, opt.url[mssql://***]` (before: `opt.url[mssql://***@db.local]`). A reversed, mistyped URL can no longer leak a password through the host part.
+- **Rejected values, `error` event messages and the `err` of failed rows are masked when they carry credentials** (see "Errors handed back to you" above): such a value is now a copy, not the original object (before: always the original, credentials included). Values without credentials and the package's own messages are unchanged. With the default URL `mssql://username:password@localhost:1433` the word `password` counts as the password, so it is masked in such values too.
+- **`logDetail: true` prints the label before the detail**: `console.log('sql', sql)` instead of `console.log(sql)`, `change handler threw Error: …`, `error handler threw Error: …`, `can not import model { state: 'error', … }`, `genModelsByDB sql Executing …`, `genModelsByDB tables catch Error [SequelizeConnectionError]: …` (before: the detail alone).
+- **`errType` names sequelize's classes by their `name`**: `SequelizeUniqueConstraintError`, `SequelizeConnectionError`, … (before: the constructor name, `UniqueConstraintError`, `ConnectionError`); other non built-in classes are `Error`. **`errCode` comes only from declared sets** (system codes, sqlite, mysql, mssql with listed error numbers, SQLSTATE; also read from `original` and `parent`); an unlisted integer or string is no longer reported (before: any integer up to 99999 and codes matching a pattern).
+- **`safe` is not text-masked any more and keeps only the keys `stmt`, `mode`, `cl`, `name`, `type`, `errType`, `errCode`**; its values are fixed identifiers of the package (statement kind, operation, table name, file type, error class and code).
+- **`detail` is copied by `wsemi`'s `maskDiagCopy`**: `Map` and `Set` stay `Map` and `Set` (with masked content) instead of the marker `'[Object]'`, limits and markers follow its JSDoc. For sqlite the path of the database file (as given and resolved) is masked in `detail`, and so is the `path` an error carries itself (for example the file of a failed `genModelsByTabs` write: `save file catch Error: EISDIR: …, open '***'`).
+- **`genModelsByTabs.mjs` used directly**: its 4th argument must be a diagnostic instance made by `wsemi`'s `getDiag` (a function with a `brief` method; the caller's `safeKeys` must include `name` and `type` to keep them). It is called only with the fixed labels `generate file:`, `save file catch` and the TEXT primary key notice. Anything else falls back to the module's own exit (labels and summaries on the console).
+
+### Breaking changes: `genModelsByDB` rejects on failure
+
+`genModelsByDB` returns the promise of `w-auto-sequelize` as it is. From `w-auto-sequelize` 1.0.53 (this package depends on `^1.0.53` now) **every failure rejects**; none is only logged any more (the "before" column of the last three rows is as documented by `w-auto-sequelize`; the first row is covered by `test/api-diaglog-gen.test.mjs`, which fails against 1.0.52):
+
+| Failure | Before (`w-auto-sequelize` 1.0.52 and earlier) | Now (1.0.53 and later) |
+|---|---|---|
+| the list of tables cannot be read, a table cannot be described, the foreign keys cannot be read, the connection fails (wrong host or login, unreachable file, no permission, port without service, …) | the diagnostic output was written (`genModelsByDB tables catch …` or `genModelsByDB foreign keys catch …`) and the promise **resolved** with an empty or partial result: `{ tables: {}, foreignKeys: {} }` for a failed table list; when only the foreign key query failed the model files were still written, without `references` | the same diagnostic output is written first, then the promise **rejects** with the error of the back end (the call's credentials masked by `w-auto-sequelize`, the user name on its own and the storage path not masked); **no model file is written** and the connection is closed |
+| `opt.fdModels` (the output directory) cannot be created (an existing file at that path, a parent that is a file, no permission) | the promise never settled and Node.js reported an `unhandledRejection` | rejects with the file system error (`code`, `path` kept) |
+| a model file cannot be written | not specified | rejects with the file system error |
+| the database has no table at all | resolves `{ tables: {}, foreignKeys: {} }` | unchanged: resolves `{ tables: {}, foreignKeys: {} }` — the only way to tell it from a failure is that a failure rejects |
+
+What did **not** change: the resolved value and the generated files on success, the fixed rejections for missing options (`need username`, …), the diagnostic labels, streams and masking (see "Diagnostic output"). There is no option to restore the old behavior: a caller that did not handle the rejection of `genModelsByDB` now gets an `unhandledRejection`, so add a `catch`:
+
+```alias
+try {
+    let models = await w.genModelsByDB({ dialect: 'mssql', host, port, username, password })
+}
+catch (err) {
+    // reading the tables or the foreign keys failed, the directory could not be created,
+    // a model file could not be written, or an option is missing
+}
+```
+
+### Connections dropped by the server
+
+A connection can be closed by the server or the network while it is idle (server restart, `KILL`, an idle timeout, a cable pulled): between two operations of an instance made by `init()`, or after `genTransaction()` while the transaction waits for its next statement. The driver reports it as an `error` event of the connection object, and an `error` event nobody listens to terminates a Node.js process. **This package is not exposed to that**: it never creates a driver connection itself, and `sequelize` 6 listens to the `error` event of every connection of `mssql`, `mysql`, `mariadb` and `postgres` as soon as it is established and removes the dead connection from its pool. So the process keeps running and prints no error text of the back end (nothing from this package; `sequelize` itself writes `Rolling back transaction … failed with error "…"` with `console.warn` when you roll back a transaction whose connection is gone). The operation that used the connection rejects (an operation with a dead `transaction`, and its `rollback`, reject too), and the next operation takes a fresh connection from the pool. `sqlite` has no such connection. Nothing changed in this package for this; it is a statement of what is guaranteed and tested (`test/api-connerr.mjs` on mssql with a real server, `test/unit-connerr.test.mjs` for the other dialects: the dependency on `sequelize` 6 is checked, so an upgrade to another major version has to be re-verified).
+
+### Breaking changes: an sqlite storage that cannot be opened rejects instead of never settling
+
+When the database file of an `sqlite` instance (`opt.storage`) **cannot be opened** (`SQLITE_CANTOPEN`: the path is a directory, a file name longer than the file system allows, no permission on the file, a path that is not valid on the platform, for example one with a character the file system does not allow), every operation that connects (`select`, `selectByPk`, `insert`, `insertBulk`, `save`, `del`, `delAll`, `createStorage`, `genTransaction`, and the `close` returned by `init()`) **never settled**: neither a resolve nor a reject. The cause is in `sequelize` 6 (it can be reproduced with plain `sequelize`, without this package): it keeps the `Database` whose opening failed in its connection table, and `close()` then waits for a callback of that never opened `Database` that never comes. The package closes the instance in the `finally` of every operation, so the rejection could not be delivered. Because the queue of `useStable` is shared by all instances of the process, one such call also blocked **every later `useStable` operation of every instance in the same process**, including those on healthy files.
+
+Now the package drops the `Database` that is not open (`Database.open` strictly `false`) from the connection table before it closes the instance, so the error is delivered through the channel each function already has:
+
+| Function | When the storage cannot be opened |
+|---|---|
+| `select`, `selectByPk`, `insert`, `insertBulk`, `delAll` | rejects with the error of the driver (`SQLITE_CANTOPEN: unable to open database file`, wrapped by `sequelize`); the `error` event is emitted before the rejection, as for any other failure |
+| `save`, `del` | rejects when the failure is a connection error (this one is); an item whose own processing fails keeps its `ok: 0` with `err` |
+| `createStorage` | rejects with `can not import model: <cl>, need to use genModelsByDB, genModelsByTabs or create <cl>.js` (the message of a failed `sync()`; the cause is in the diagnostic output, `errCode: 'SQLITE_CANTOPEN'`, with `opt.logDetail` or `opt.funLog` for the original text) |
+| `genTransaction` | rejects with the error of the driver |
+| the `close` of `init()` | resolves (it never rejected for this) |
+
+The messages carry no credential of `opt.url`; the storage path is not masked in a rejected value (as before, `dspec` Q3).
+
+- **Who is affected**: only code that relied on a call on an unopenable storage staying pending (for example one that raced it against its own timer, or that logged "still pending"). Such code now gets a rejection. (`':memory:'` as `opt.storage` is a different case: the constructor refuses it, see the next section.)
+- **Not changed**: the resolved values and the errors of a storage that opens, and the failures that were already delivered (a parent path that is a file, a missing parent directory that cannot be created: `EEXIST`, `EPERM`, … from `mkdir`, which happen before any `Database` exists).
+- **Scope of the guarantee**: the check is `Database.open === false` of `sqlite3`. `@journeyapps/sqlcipher` (the encrypted variant, not installed by default) is a fork of `sqlite3` and is expected to expose the same `open`, but it is **not tested here**; a `Database` without the `open` property is never dropped. `test/unit-sqlite-open.test.mjs` checks the dependency (`sequelize` 6, the `open` accessor of `sqlite3`, the shape of the connection manager of `sequelize`) so that an upgrade has to be re-verified.
+
+### Breaking changes: `opt.storage` of sqlite: a `NUL` or the literal `':memory:'` is refused by the constructor
+
+With the `sqlite` dialect `opt.storage` has to name a **file**. The constructor now throws, with a fixed message that does not quote the value, when `opt.storage`
+
+- contains a `NUL` character (`\u0000`): `invalid opt.storage: string contains NUL`;
+- is exactly the string `':memory:'`: `invalid opt.storage: must be a file path, an in-memory database is not supported`.
+
+Why a `NUL`: sqlite3 cuts the file name at the `NUL`. Before this change `'a\u0000b.sqlite'` and `'a\u0000c.sqlite'` both opened the file `a` (checked: an `insert` through the first instance was returned by a `select` through the second), so two different names shared one file, the same kind of alias as with a lone surrogate (see *Well formed strings*). Why `':memory:'`: `opt.storage` goes through `path.resolve`, so `':memory:'` was never an in-memory database in this package: it becomes `<working directory>/:memory:` (on POSIX a file with that name; on Windows an invalid path, where every call failed). And every function of this package opens and closes its own connection, so an in-memory database could not keep the data from one call to the next; it cannot be supported.
+
+| Input (dialect `sqlite`) | before | now |
+|---|---|---|
+| `opt.storage` with a `NUL` (anywhere in the string) | accepted; the file named by the text before the `NUL` was opened (and its folders created) | the constructor throws `invalid opt.storage: string contains NUL` |
+| `opt.storage: ':memory:'` | accepted; POSIX: the file `<working directory>/:memory:`; Windows: `SQLITE_CANTOPEN` on every call | the constructor throws `invalid opt.storage: must be a file path, an in-memory database is not supported` |
+| `./:memory:`, `x:memory:`, `:MEMORY:`, ` :memory:`, `file::memory:` | ordinary file names | unchanged: **only the exact string** `':memory:'` is refused (a path you write out as a path is a path) |
+| any other dialect (`mssql`, `mysql`, `mariadb`, `postgres`) | `opt.storage` is not used | unchanged: not checked |
+
+A lone surrogate in `opt.storage` and in `opt.db` / `opt.cl` is still reported first (`invalid opt.<name>: string contains lone surrogate`), and an `opt.url` with an invalid dialect is reported as before. A refused constructor call changes nothing on disk and leaves your `opt.storage` as you gave it.
+
+- **Who is affected**: code that passes `':memory:'` (it never got an in-memory database) or a name with a `NUL`. Use a real file path; for throwaway data use a file under `os.tmpdir()` and delete it afterwards. No option restores the old behavior.
+- **Not changed**: every other `opt.storage`, including the ones that cannot be opened (see the previous section).
+
+### Connection encryption of `mssql`
+
+Every `mssql` connection of this package is opened by `sequelize` 6 with the `tedious` driver: the functions of an instance (`select`, `selectByPk`, `insert`, `insertBulk`, `save`, `del`, `delAll`, `createStorage`, and `genTransaction()`, which takes its connection when it is called; `init()` itself does not connect) and `genModelsByDB()` (through `w-auto-sequelize`, which builds its own `sequelize`). **None of them passes a connection-encryption option, and this package has no option to set one** (`opt` and the `option` of `genModelsByDB` have no `dialectOptions`, `encrypt` or `trustServerCertificate`), so the defaults of the dependencies apply:
+
+| Setting | Value | Set by | Meaning |
+|---|---|---|---|
+| `encrypt` | `true` | default of `tedious` | the connection must be encrypted with TLS; the login (with the credentials) is sent only after the TLS handshake |
+| `trustServerCertificate` | `true` | `sequelize` 6 (`mssql` connection manager) | the certificate of the server is **not validated** (a self-signed certificate, such as the one SQL Server creates by itself, is accepted). The traffic is encrypted against eavesdropping, but a man-in-the-middle who presents a certificate of his own is not detected |
+
+Checked against a real SQL Server 2022 (`test/api-tdsencrypt-real.mjs`): the connections made by this package report `encrypt_option = TRUE` in `sys.dm_exec_connections`.
+
+### Breaking changes: `tedious` 20, a server that does not negotiate encryption fails the connection
+
+`tedious` is now `^20.3.8` (it requires **Node.js >= 22**). Up to `tedious` 20.3.6 (GHSA-wj7m-ffj3-574h) the default `encrypt: true` was not enforced: when the server answered the pre-login handshake with "encryption not supported" or "off", or left the encryption field out, the driver **silently continued without TLS and sent the login packet, with the user name and the password, unencrypted** (`trustServerCertificate: false` did not help). From 20.3.7 the connection fails instead: the connection error is `EENCRYPT` (`Server did not negotiate encryption, but the 'encrypt' config option is set to \`true\`…`).
+
+| Function | When the server does not negotiate encryption |
+|---|---|
+| `select`, `selectByPk`, `insert`, `insertBulk`, `save`, `del`, `delAll`, `genTransaction`, `genModelsByDB` | rejects with a `SequelizeConnectionError` whose `original` / `parent` is the driver error with `code: 'EENCRYPT'` (`save` and `del` reject, as they do for any connection error) |
+| `createStorage` | rejects with the fixed message `can not import model: <cl>, need to use genModelsByDB, genModelsByTabs or create <cl>.js` (a failed connection during the model sync gives this message; the original text is in the diagnostic output with `opt.logDetail` or `opt.funLog`) |
+
+- **Who is affected**: code that connects to a SQL Server (or something in front of it) that does not negotiate encryption. Before, it worked, with the login in clear text; now it fails. Nothing else changes: a server that negotiates encryption (the usual case, including the SQL Server 2022 container image) is connected exactly as before.
+- **What to do**: make the server negotiate encryption (a certificate, or at least a server that supports encryption). **This package has no option to switch encryption off** and the default is not changed to unencrypted; an unencrypted `mssql` connection is not supported.
+- **Not changed**: `sqlite`, `mysql`, `mariadb` and `postgres` (the drivers of these dialects are not dependencies of this package).
+- Verified without a real server by a minimal TDS server that answers only the pre-login handshake (`test/api-tdsencrypt.test.mjs`): with "not supported", "off" and a missing field, the server receives only the pre-login packet — no login packet, no password bytes — for each function above; the same test run against `tedious` 19.2.2 shows the login packet (and the password bytes) arriving.
+
+### Primary keys you supply: a key that is neither a string nor a finite number is refused
+
+`insert`, `insertBulk` and `save` tell **"no key given"** from **"a key was given"**:
+
+| | values |
+|---|---|
+| no primary key given | `undefined`, `null`, `''` (also a missing property): with `opt.autoGenPk: true` (default) a new key is generated, with `opt.autoGenPk: false` the call rejects with `invalid data[<i>].<pk>, autoGenPk is false` (as before) |
+| a key was given, valid | a non-empty string or a finite number, **as primitive values** (a string column stores a number as text, an integer or decimal column as a number, see the rules of the key column) |
+| a key was given, **refused** | everything else: `true` / `false`, an object, an array, `NaN`, `±Infinity`, a `BigInt`, a `Symbol`, a `Date`, a function, **`new String(…)` and `new Number(…)` (wrapper objects are not unwrapped)**, `new Boolean(…)`, a `Map`, a value that cannot be read (see *Input that cannot be read*) … |
+
+A key you gave is **never replaced by a generated one**, with `opt.autoGenPk` either `true` or `false`. This is checked together with the well formed strings (before the model files are loaded, before a connection is made, on the copy of your data), and the message is a fixed phrase that does not quote the value:
+
+```alias
+invalid id: not a string or finite number at [data[1].id]
+```
+
+| Function | What happens with a refused key |
+|---|---|
+| `insert`, `insertBulk` | the whole call rejects and **nothing is written**; the `error` event is emitted once before the promise rejects; the row with the smallest index is reported |
+| `save` | **only that row** reports `{ n: 1, nInserted: 0, nModified: 0, ok: 0, err }`, the other rows are saved as usual (also with `autoInsert: false`); the `error` event is emitted once for that row |
+| `del`, `selectByPk` | `del` reports `{ n: 0, nDeleted: 0, ok: 0, err: 'invalid data[<i>].<pk>' }` for that row, `selectByPk` returns `null` (this includes `new String(…)` / `new Number(…)`: they are not unwrapped, so they never match a row) |
+| `select`, `delAll` | unchanged: the condition check rejects with `invalid find: …` |
+
+Why numbers stay valid here: the primary key column of a relational table can be an integer or a decimal column, and a string column accepts a finite number as its text (`insert({ id: 123 })` stores `'123'`, rule of the key column unchanged). Packages of this series whose keys are strings only refuse every non-string key; this package refuses what is neither a string nor a finite number. Like the other packages it only accepts **primitive values** as keys: a `new String('a')` or `new Number(5)` is an object, it is refused, not unwrapped (the predicates of `wsemi` also take primitive values only).
+
+### Breaking changes: a supplied key that is neither a string nor a finite number
+
+| Input | before | now |
+|---|---|---|
+| `insert` / `insertBulk` / `save` with `opt.autoGenPk: true` and an `id` of `true`, `{}`, `[]`, `NaN`, `Infinity`, `1n`, `Symbol()`, `new Date()`, a function, … | the key was treated as "not given": **a generated key was written instead** (the row was stored under a new key, `ok: 1`) | `insert` / `insertBulk` reject (nothing written), `save` marks that row `ok: 0`; message `invalid id: not a string or finite number at [data[i].id]` |
+| the same with `opt.autoGenPk: false` | rejected with `invalid data[i].id, autoGenPk is false` (`save`: the **whole** call rejected) | the new message above; `save` marks only that row `ok: 0` |
+| `undefined`, `null`, `''`, missing `id` | generated (`autoGenPk: true`) or `invalid data[i].id, autoGenPk is false` (`autoGenPk: false`) | unchanged |
+| a string, a finite number | valid | unchanged |
+| `new String('a')`, `new Number(5)`, `new String('')` (wrapper objects), in `insert` / `insertBulk` / `save` | their primitive value was used (`new String('')` counted as "not given" and got a generated key) | refused, not unwrapped: `insert` / `insertBulk` reject (nothing written), `save` marks that row `ok: 0`; message `invalid id: not a string or finite number at [data[i].id]`; the key check never calls `valueOf` (copying a `new Number` whose own `valueOf` throws fails earlier, while your data is copied: `invalid data: must be a readable value`) |
+| `new String('a')`, `new Number(5)` in `del` / `selectByPk` | their primitive value was used (the row was deleted / returned) | `del` reports that row `ok: 0` (`invalid data[i].id`), `selectByPk` returns `null` |
+
+- **Who is affected**: code that passes a key which is not a string or a number (an object or boolean mistakenly) with `autoGenPk: true` and relied on the row being stored under a generated key; and code that passes `new String(…)` / `new Number(…)` as a key (convert it with `String(x)` / `Number(x)` first). Pass no key (leave `id` out, or `undefined` / `null` / `''`) when you want one to be generated.
+- `chkWf` of `src/cvFind.mjs` has a fourth parameter `strictPk` (default `false`, the behaviour of the previous release); `insert`, `insertBulk` and `save` pass `true`, `del` does not.
+
+### Primary keys you supply: only an own, enumerable property counts
+
+The key of a row (`opt.pk`, `id` by default) counts as **given** only when it is an **own, enumerable data property** of the row. A key that is **inherited** (on the prototype chain: `Object.create({ id: 'a1' })`, the `get id()` or the data property of a class prototype, whatever the type of the inherited value) or an **own non-enumerable** property is treated as **"no key given"**, exactly like a missing property:
+
+| Function | What happens with an inherited (or own non-enumerable) key |
+|---|---|
+| `insert`, `insertBulk`, `save` with `opt.autoGenPk: true` (default) | a new key is generated and set as an own enumerable data property (`Object.defineProperty`, not an assignment: a prototype whose key is frozen, or has only a getter, does not make it throw); the row is written under the **new** key |
+| the same with `opt.autoGenPk: false` | the whole call rejects with `invalid data[<i>].<pk>, autoGenPk is false` (as for a missing key) |
+| `del` | that row reports `{ n: 0, nDeleted: 0, ok: 0, err: 'invalid data[<i>].<pk>' }` and **nothing is deleted** |
+| `selectByPk` | takes a plain key, not a row: unchanged (a row object returns `null`) |
+
+The check reads the value the same way as before and looks at the property descriptor only when a key was given (it never calls a getter for this, and a key that is `undefined`, `null` or `''` is not looked at): input with an own key is read exactly as often as before. A value that throws when it is read keeps the rule of *Input that cannot be read* (a refused key). Not changed: an **own** enumerable key (also an own accessor, which is copied as a data property when your data is copied, and an own key that shadows an inherited one), the other (non-key) fields of a row, and a row whose keys are all inherited (the call returns the empty result, as before).
+
+### Breaking changes: only an own, enumerable key counts
+
+| Input | before | now |
+|---|---|---|
+| `insert`, `insertBulk`, `save` with a row whose key is **inherited** (e.g. `Object.create({ id: 'a1' })` plus own fields), no row with that key in the table | the inherited value was read as the key and the row was **written under it** (a number was stored as text) | `autoGenPk: true`: written under a generated key; `autoGenPk: false`: rejected (`invalid data[i].id, autoGenPk is false`) |
+| the same, a row with that key already in the table | `insert` skipped it (`nInserted: 0`), `insertBulk` rejected (key conflict), **`save` updated that row** (`nModified: 1`) | a generated key (or the rejection above): the existing row is **not touched** |
+| `del` with a row whose key is inherited | **deleted the row with that key** | that row reports `ok: 0` (`invalid data[i].id`), nothing is deleted |
+| a class instance whose prototype has `get id()` or whose prototype is frozen, in `insert`, `insertBulk`, `save`, `del` | rejected with the raw `TypeError` (`Cannot set property id of … which has only a getter`, `Cannot assign to read only property`) | as above |
+| an inherited key whose value is refused or malformed (an object, `NUL` in a string, …) | rejected as a refused or malformed key (`invalid id: …`) | treated as "no key given" like any inherited key; `del` reports `invalid data[i].id` |
+
+- **Who is affected**: code that builds rows with `Object.create(template)`, class instances with the key on the prototype, or objects whose key was defined non-enumerable, and relied on the key being picked up. Give the key as an own property (`{ ...template, id }`, `Object.assign({}, row)`, or define it enumerable) to keep the old effect.
+- The check of your data (well formed strings) ignores an inherited key, so its value is neither read nor checked (an inherited key that is an unreadable object, or a string with a lone surrogate, is "no key given" like any other); the other inherited fields of the row are checked as before. The only rows that are checked as a whole, including an inherited key, are built-in objects that are not plain objects or class instances (a `Map`, a `Set`, an `Error`, an array); a key inherited by such a row is still "no key given".
+- **Known limit**: a key that you define as an own enumerable property on top of a prototype that has the same name as a **frozen** or **getter-only** property makes the copy of your data fail (`invalid data: must be a readable value`), and with a **setter** on the prototype the setter is called and the key counts as inherited. This comes from the way your data is copied and is not new.
+- `chkWf` of `src/cvFind.mjs` (same signature) treats an inherited or non-enumerable key as not given, and `src/cvFind.mjs` also exports `isOwnPk(row, pk)`.
+
+### Input that cannot be read
+
+Some values throw as soon as they are looked at: a revoked `Proxy`, an object whose `Symbol.toStringTag` getter throws, a `Proxy` whose `ownKeys` trap throws, an array whose first element throws on reading. The predicates of `wsemi` (`isestr`, `isbol`, `iseobj`, `isearr`) answer `false` for them, which used to be read as "not the right type": the constructor silently used the default (`opt.cl` of a revoked `Proxy` became `'test'`), `genModelsByTabs` wrote into the default folder. Now, when such a predicate answers `false`, `chkReadable` of `wsemi` tells "cannot be read" from "readable, but the wrong type", and a value that cannot be read is refused **through the failure path of that function** with a fixed phrase that never contains the text of the original exception:
+
+```alias
+invalid <name>: must be a readable value
+```
+
+| Input | Name | Where | What happens |
+|---|---|---|---|
+| `opt` (the constructor argument) | `opt` | `new WOrmReladb(opt)` | throws (synchronously) |
+| `opt.url`, `opt.db`, `opt.cl`, `opt.fdModels`, `opt.modelType`, `opt.pk`, `opt.storage`, `opt.autoGenPk`, `opt.useStable`, `opt.useEncryption` | `opt.<name>` | constructor | throws (synchronously); a readable value of the wrong type still falls back to the default |
+| `option` (second argument) | `option` | `select`, `selectByPk`, `insert`, `insertBulk`, `save`, `del`, `delAll` | rejects; the `error` event is emitted once with `data` = `null` (nothing is written, nothing is connected) |
+| `data` itself, **or anything inside it that cannot be copied**: an `id` property, a member of a row, an item of the array, a `u8a` field that is a revoked `Proxy` or a throwing getter (also a `Date` whose prototype is `null`, or a structure nested too deep) | `data` | `insert`, `insertBulk`, `save`, `del` | rejects; the `error` event is emitted once with `data` = `null`, nothing is written (a nested value is treated exactly like the top level: the copy step does not tell them apart); a readable value of the wrong type (`5`, a string, `null`, `{}`, `[]`) still returns the empty result as before |
+| `pk` (first argument) | `pk` | `selectByPk` | rejects (the `error` event is emitted once, `data` = `null`); a readable value that is not a key (also `new String(…)`, `new Number(…)`) still returns `null` |
+| `option` | `option` | `genModelsByDB` | throws (synchronously, as this function always did for input it cannot spread) |
+| `fd`, `tabs`, a field type inside `tabs`, `opt` | `fd`, `tabs`, `opt` | `genModelsByTabs` | throws (synchronously) |
+
+An **accessor that throws** (the container is readable, one member throws when it is read; `chkReadable` does not call accessors, so this is caught where the member is read) is refused the same way and **its exception text is never passed on**, since the text is chosen by your object and may contain secrets: `invalid opt.<member>` (constructor), `invalid option.<member>` (`instance`, `transaction`, `returnList`, `autoInsert` of the second argument), `invalid pk` (`selectByPk`), `invalid opt.type` / `invalid tabs` (`genModelsByTabs`), `invalid option` (`genModelsByDB`, which cannot tell which member), and for a primary key that throws when it is read the message of a refused key (`invalid id: not a string or finite number at …`).
+
+A value **inside** your data that cannot be read (an `id` property, a member of a row or an array item that is itself a revoked `Proxy` or a throwing getter) fails while your data is copied. The copy step does not tell the top level from a nested value, and it does not tell "cannot be read" from "cannot be copied" (a `Date` whose prototype is `null`, a structure nested too deep): every failure of the copy is `invalid data: must be a readable value`, with the same path as the top level (`error` event once, `data` = `null`, the promise rejects, nothing is written, no key is generated). What happens **after** the copy (a getter on the prototype that is read later, the `message` of an `Error` value …) keeps its existing path: an exception thrown by your object is handed back after masking (the text is your object's, not guaranteed by this package). Checking and generating happen before anything is written: `genModelsByTabs` reads all of `tabs` first, so a refused table leaves no folder and no file behind.
+
+### Breaking changes: input that cannot be read
+
+| Input | before | now |
+|---|---|---|
+| `opt.<name>` that cannot be read (see the table) | the constructor used the default value silently | the constructor throws `invalid opt.<name>: must be a readable value` |
+| `opt` that cannot be read | the constructor threw the original exception (`Cannot perform 'get' on a proxy that has been revoked`) | `invalid opt: must be a readable value` |
+| `option` that cannot be read (every function that takes it) | rejected with the original exception text and **no `error` event** | rejects with `invalid option: must be a readable value`, `error` event once, `data` = `null` |
+| `opt.<name>` that is an accessor and throws | the constructor threw the original exception text | the constructor throws `invalid opt.<name>: must be a readable value` (no original text) |
+| `option.instance`, `option.transaction`, `option.returnList`, `option.autoInsert` that throws when read | rejected with the original text and **no `error` event** (`select`, `selectByPk`, `delAll`, `del`, `insert`, `insertBulk`, `save`) | rejects with `invalid option.<member>: must be a readable value` (no original text), the `error` event is emitted once (`data` = `null`) |
+| `data` that cannot be read | rejected with the original exception text, **no `error` event** (it failed while the data was copied) | rejects with `invalid data: must be a readable value`, `error` event once, `data` = `null` |
+| a value **inside** `data` that cannot be read or copied (an `id` property, a member of a row, an array item, a `u8a` field that is a revoked `Proxy` or a throwing getter; a `Date` with a `null` prototype; a structure nested too deep) in `insert`, `insertBulk`, `save`, `del` | rejected with the original exception text (e.g. `Cannot perform 'IsArray' on a proxy that has been revoked`, `Maximum call stack size exceeded`), **no `error` event**; an array whose first item is such a getter and which has exactly one item already gave `invalid data` (and the `error` event) while the same getter in an array of two items gave the original text | rejects with `invalid data: must be a readable value`, `error` event once, `data` = `null`, whatever the position and the length of the array |
+| `pk` that cannot be read | `selectByPk` rejected with the original text and no `error` event | rejects with `invalid pk: must be a readable value`, `error` event once |
+| `pk` that is a wrapper (`new String(…)`, `new Number(…)`), also one whose `valueOf` throws | the primitive value was used (the row was returned); a throwing `valueOf` rejected with `invalid pk` | `null`: the wrapper is not unwrapped and `valueOf` is not called |
+| `genModelsByDB(option)` with an `option` that cannot be spread (revoked proxy, throwing trap or getter) | threw the original exception | throws `invalid option: must be a readable value` |
+| `genModelsByTabs` with `fd`, `tabs`, a field type or `opt` that cannot be read, or a getter that throws in them | used the default folder, produced nothing, wrote `[object Object]` as a type, or threw the original exception; tables before the failing one were already written | throws `invalid fd` / `invalid tabs` / `invalid opt` / `invalid opt.type: must be a readable value` before any folder or file is created |
+| a primary key that throws when it is read (getter on the prototype) in `insert`, `insertBulk`, `save` | rejected with the original exception text (`save`: the whole call) | refused like any key that is neither a string nor a finite number (`invalid id: not a string or finite number at …`; `save`: that row `ok: 0`), without the original text |
+
+- **Who is affected**: only code that passes such values (revoked proxies and throwing getters); every readable input behaves as before.
+- Not changed: `select` and `delAll` (the condition check of `wsemi` reports `invalid find: an exception was thrown while reading the condition`).
+
+### Breaking changes: a date string must name a date that exists and a time from `00:00:00` to `23:59:59`
+
+JavaScript (and `moment`, used for `DATEONLY` columns) reads a date that does not exist as a later one (`2024-02-30` becomes `2024-03-01`) and `24:00` as the next day. Such strings are now refused in conditions and on write. On write this covers every notation that was accepted (ISO 8601 with or without a time zone, `2024/02/30`, `02/30/2024`, `30 Feb 2024`, two digit years, ...), as a string or a `String` object, and for `DATE` columns any value that `new Date` converts through such a string. Numbers and `Date` objects are not affected.
+
+| where | before | now |
+|---|---|---|
+| `select`, `delAll` on a `DATE` column; `cvFind` with any `dateNoTz`; `toFloating` | `{ d: '2024-02-29T24:00:00Z' }` was compared with `2024-03-01T00:00:00Z` (`toFloating` returned that wall clock time); dates that do not exist were already refused | rejects `invalid find: value [...] does not match column type [date] at [...]` (`toFloating` returns `null`) |
+| `insert`, `insertBulk`, `save` on `DATE` and `DATEONLY` columns | `'2023/02/29'` or `'2024-02-29 24:00'` were stored as a later day, and so was `'2024-02-30T00:00:00Z'` on `DATE` columns (`DATEONLY` columns already refused it) | the whole batch rejects `invalid data: date is not a valid time in years 1-9999 at [data[i].column]`, nothing is written |
+
+Write `2024-03-01T00:00:00Z` for the end of `2024-02-29`.
+
+### Breaking changes: `ctx.dateNoTz: 'local'` converts with `wsemi` and refuses a host time zone without a usable name
+
+`'local'` now converts a string without a time zone with `time2msTZ` of `wsemi` (offsets taken from `Intl`) instead of building a `Date` from local fields and reading the fields back. Rules are unchanged: a skipped time is rejected, a repeated time takes the earlier one, the years 1 to 99 are rejected, and the instant must fall in the years 1 to 9999 in UTC. Compared with the previous version on all 418 time zones of the runtime (639,080 strings around every change of offset from 1850 to 2100, plus random times of the years 100 to 9999), the results are the same except in the two cases below. `select` and `delAll` of this package do not use `'local'` and are not affected.
+
+| where | before | now |
+|---|---|---|
+| `cvFind` with `dateNoTz: 'local'` when the host time zone has no usable name (`TZ` set to a name or a POSIX string that the runtime does not recognise: `Intl` reports `Etc/Unknown` and `Date` falls back to UTC) | the wall clock time was read as UTC | rejects `invalid find: value [...] does not match column type [date] at [...]` |
+| `cvFind` with `dateNoTz: 'local'`, a few changes of offset (seen around 1943-03-29 in Africa/Tunis, 1944 in Europe/Riga and Europe/Simferopol, 1976-04 in Africa/El_Aaiun, and 2040 to 2086 in Asia/Gaza and Asia/Hebron) | the result could depend on the dates the same process had converted before: a skipped time could be accepted and an existing time rejected | the answer of the time zone database, the same in every process |
+
+## Documentation
+To view documentation or get support, visit [docs](https://yuda-lyu.github.io/w-orm-reladb/WOrm.html).
