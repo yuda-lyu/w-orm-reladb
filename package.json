@@ -1,13 +1,13 @@
 {
   "name": "w-orm-reladb",
-  "version": "1.1.88",
+  "version": "1.1.89",
   "description": "以MSSQL或SQLite為後端之w-orm系列資料庫操作套件",
   "main": "dist/w-orm-reladb.umd.js",
   "dependencies": {
     "json5": "^2.2.3",
     "sqlite3": "^6.0.1",
     "tedious": "^20.4.3",
-    "w-auto-sequelize": "^1.0.115",
+    "w-auto-sequelize": "^1.0.116",
     "wsemi": "^1.9.112"
   },
   "dependenciesTemp": {
