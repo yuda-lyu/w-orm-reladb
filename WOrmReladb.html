@@ -102,13 +102,16 @@ del該筆ok為0並附invalid data[索引].主鍵欄，不得刪除庫內與繼�
 七函數之option(invalid option、invalid option.&lt;成員&gt;)、data(invalid data)、selectByPk之pk(invalid pk)為reject，error事件恰一次且data為null，不連線、不寫入；genModelsByDB之option與genModelsByTabs之fd、tabs、opt同步throw。
 可讀而型別不符者行為不變(建構用預設、data為5/字串/null/{}/[]回空結果、selectByPk回null)；data內之id屬性、列之成員或陣列元素本身為不可讀之值(或無法複製者，如原型為null之Date、過深之巢狀)於複製階段即失敗，
 與data本身不可讀同一通道與詞彙(invalid data: must be a readable value，reject且error事件恰一次、data為null，資料庫不變；複製處不分辨頂層或巢狀、不可讀或無法複製)。
-複製之後才讀取之原型存取器與繼承之存取器等所拋之外來錯誤，屬診斷出口(經遮罩之外來錯誤)而不轉為上述固定詞彙(已知限制，見R23)</p></li></ul></dd>
+複製之後才讀取之原型存取器與繼承之存取器等所拋之外來錯誤，屬診斷出口(經遮罩之外來錯誤)而不轉為上述固定詞彙(已知限制，見R23)</p>
+<p>注意: 建構時opt只讀不寫(第1204項, V9)：不新增、不改動、不刪除呼叫端opt之任何鍵(凍結、封存、禁止擴充、只有getter之鍵與Proxy之set陷阱皆不影響建構)；各鍵恰讀取一次(存取器不被多讀)，
+業務鍵(url至useEncryption)先於診斷選項(logDetail、funLog)讀取(V11)。opt為原始值(5、'abc'等)者維持原TypeError，null維持原Cannot read properties of null</p>
+<p>注意: sqlite加密(opt.useEncryption)之PRAGMA key之帳號與密碼含單引號時，以兩個單引號轉義(第1204項, RD4)，不再使指令斷裂</p></li></ul></dd>
     
 
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line151">line 151</a>
+        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line163">line 163</a>
     </li></ul></dd>
     
 
@@ -859,7 +862,7 @@ del該筆ok為0並附invalid data[索引].主鍵欄，不得刪除庫內與繼�
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line872">line 872</a>
+        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line871">line 871</a>
     </li></ul></dd>
     
 
@@ -967,7 +970,7 @@ del該筆ok為0並附invalid data[索引].主鍵欄，不得刪除庫內與繼�
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line2274">line 2274</a>
+        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line2273">line 2273</a>
     </li></ul></dd>
     
 
@@ -1086,7 +1089,7 @@ del該筆ok為0並附invalid data[索引].主鍵欄，不得刪除庫內與繼�
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line1934">line 1934</a>
+        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line1933">line 1933</a>
     </li></ul></dd>
     
 
@@ -1433,7 +1436,7 @@ sequelize之Op Symbol、RegExp值、陣列值(請改用$in)、欄位層$and/$or�
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line2164">line 2164</a>
+        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line2163">line 2163</a>
     </li></ul></dd>
     
 
@@ -1758,16 +1761,21 @@ sequelize之Op Symbol、RegExp值、陣列值(請改用$in)、欄位層$and/$or�
     <dd class="tag-description"><ul class="dummy"><li><p>由指定資料庫生成各資料表的models資料</p>
 <p>目前僅能產生js檔格式，且mssql欄位為nvarchar(MAX)無法自動轉成TEXT格式</p>
 <p>include from: <a href="https://github.com/yuda-lyu/w-auto-sequelize">w-auto-sequelize</a></p>
-<p>失敗一律reject(w-auto-sequelize 1.0.53起，本函數直接回傳其promise)：建表清單、描述表、外鍵查詢、連線、建立輸出資料夾與寫出models檔失敗皆reject，不再只記錄診斷輸出而以空或部分結果resolve(亦不再有永不settle者)，失敗時不寫出任何models檔；診斷輸出照舊先於reject寫出。資料庫沒有任何資料表不是失敗，resolve空結果{ tables: {}, foreignKeys: {} }</p>
+<p>失敗一律reject(w-auto-sequelize 1.0.53起，本函數直接回傳其promise)：建表清單、描述表、外鍵查詢、連線、建立輸出資料夾與寫出models檔失敗皆reject，不再只記錄診斷輸出而以空或部分結果resolve(亦不再有永不settle者)；除寫出某個models檔本身失敗者(已寫出之檔不回復)外，失敗時不寫出任何models檔；診斷輸出照舊先於reject寫出。資料庫沒有任何資料表不是失敗，resolve空結果{ tables: {}, foreignKeys: {} }</p>
+<p>表名不可作為檔名(wsemi之isFileName判定：含路徑分隔字元、為.或..、含NUL，Windows另含&lt;&gt;:&quot;|?*與控制字元，或為空)者，w-auto-sequelize 1.0.118起整批reject固定字串invalid table name: not usable as a file name (m of n tables, first at index i), no model file written(不含該表名，只以筆數與序號定位)，先於建立輸出資料夾、不寫任何檔；
+寫入models檔之表名與欄名由w-auto-sequelize轉為字串字面值，含引號、反斜線、換行等字元者不再使整個檔案無法載入(本函數不改其產出)</p>
 <p>診斷輸出(sql紀錄與建表、外鍵查詢失敗)經本套件單一出口：預設承接建構時之opt.logging、opt.logDetail、opt.funLog，標籤加前綴'genModelsByDB '(如'genModelsByDB sql'、'genModelsByDB tables catch')，option內給予者(型別正確)覆寫單次呼叫；連線字串、帳號、密碼與sqlite檔案路徑(含opt.url、option.username、option.password、option.storage)於細節皆以***遮罩</p>
 <p>option不可讀(已撤銷之Proxy、ownKeys陷阱或Symbol.toStringTag拋錯之物件)或其成員為存取器而拋錯者，展開時即同步throw固定詞彙invalid option: must be a readable value(不含原例外文字，不連線；第557項, R23)</p>
-<p>reject與同步拋出之值為w-auto-sequelize所給(其固定詞彙如need username原樣；後端錯誤中單次呼叫之憑證已由w-auto-sequelize遮罩)</p></li></ul></dd>
+<p>reject之值為w-auto-sequelize所給(其固定詞彙如need username原樣；後端錯誤中單次呼叫之憑證已由w-auto-sequelize遮罩)；w-auto-sequelize 1.0.118起參數無效亦reject、不同步拋出(本函數不包裝、不吞掉其promise)，
+本函數自身之同步throw只有option不可讀之invalid option: must be a readable value，以及option.storage非字串時path.resolve之TypeError(既有行為)</p>
+<p>option.db與option.fdModels(型別正確即非空字串者)優先於建構時之opt.db與opt.fdModels，models檔寫於option.fdModels所指之資料夾(第1204項RD5；前版以建構時之值蓋掉單次呼叫之option.db與option.fdModels)；
+型別不符或未給者沿用建構時之值(opt.db預設'worm'、opt.fdModels預設'./models')</p></li></ul></dd>
     
 
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line2327">line 2327</a>
+        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line2333">line 2333</a>
     </li></ul></dd>
     
 
@@ -1974,12 +1982,10 @@ sequelize之Op Symbol、RegExp值、陣列值(請改用$in)、欄位層$and/$or�
             
                 <td class="default">
                 
-                    <code>'worm'</code>
-                
                 </td>
             
 
-            <td class="description last"><p>輸入資料庫名稱字串，預設'worm'</p></td>
+            <td class="description last"><p>輸入資料庫名稱字串，優先於建構時之opt.db(預設'worm')，型別不符或未給者沿用建構時之opt.db</p></td>
         </tr>
 
     
@@ -2134,12 +2140,10 @@ sequelize之Op Symbol、RegExp值、陣列值(請改用$in)、欄位層$and/$or�
             
                 <td class="default">
                 
-                    <code>'./models'</code>
-                
                 </td>
             
 
-            <td class="description last"><p>輸入models儲存的資料夾名稱字串，預設'./models'</p></td>
+            <td class="description last"><p>輸入models儲存的資料夾名稱字串，優先於建構時之opt.fdModels(預設'./models')，型別不符或未給者沿用建構時之opt.fdModels</p></td>
         </tr>
 
     
@@ -2404,14 +2408,18 @@ sequelize之Op Symbol、RegExp值、陣列值(請改用$in)、欄位層$and/$or�
     
     <dt class="tag-description">Description:</dt>
     <dd class="tag-description"><ul class="dummy"><li><p>由資料表物件生成各資料表的models資料</p>
-<p>診斷輸出(產生之檔案路徑、寫檔失敗之錯誤)經本實例之單一出口(遵守opt.logDetail、opt.funLog)：標籤為'generate file:'、'save file catch'，預設只輸出{ name, type }與錯誤類別、代碼，路徑與錯誤原文為細節；寫檔失敗只記錄、不拋錯</p>
+<p>診斷輸出(產生之檔案路徑、寫檔失敗之錯誤)經本實例之單一出口(遵守opt.logDetail、opt.funLog)：標籤為'generate file:'、'save file catch'，預設只輸出{ name, type }與錯誤類別、代碼，路徑與錯誤原文為細節；主鍵為TEXT型別之欄位改為STRING並以固定標籤提示(第1204項RD1)</p>
+<p>寫入模型檔之外來文字(表名、欄名)一律轉為字串字面值(js)或先建物件再序列化(json)，含引號、反斜線、換行、U+2028、U+2029等字元者只是資料，不會成為程式碼(第1204項, R29)；
+型別名須為sequelize之DataTypes之鍵(如STRING、INTEGER、'DOUBLE PRECISION'；不接受STRING(100)、DataTypes.STRING等寫法)，表名須可作為檔名(wsemi之isFileName，且不含孤立代理碼元)：
+有任一不合者整批同步throw固定詞彙(invalid type: not a sequelize DataTypes name、invalid table name: not usable as a file name，含筆數與首個序號、no model file written，不回顯名稱與型別名)，先於建立資料夾與寫出任何檔案</p>
+<p>建立資料夾失敗同步throw invalid fd: can not create the folder(不寫任何檔)；某檔寫出失敗則先記錄診斷輸出再同步throw can not write model file (file 第幾個 of 共幾個, 其前已寫出幾個)，已寫出者不回復、其後之表不寫(前版只記錄而繼續，呼叫端無從得知)，訊息不含路徑與系統錯誤原文</p>
 <p>fd、tabs、tabs內之欄位型別與opt不可讀(已撤銷之Proxy、Symbol.toStringTag或ownKeys陷阱拋錯之物件，或成員為存取器而拋錯者)時，於建立資料夾與寫出任何檔案之前同步throw固定詞彙invalid fd、invalid tabs、invalid opt、invalid opt.type: must be a readable value(不含原例外文字；第557項, R23)，不被當成未給而寫入預設資料夾，亦不把不可讀之值當型別字串寫入models檔</p></li></ul></dd>
     
 
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line2411">line 2411</a>
+        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line2417">line 2417</a>
     </li></ul></dd>
     
 
@@ -2716,7 +2724,7 @@ sequelize之Op Symbol、RegExp值、陣列值(請改用$in)、欄位層$and/$or�
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line896">line 896</a>
+        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line895">line 895</a>
     </li></ul></dd>
     
 
@@ -2824,7 +2832,7 @@ sequelize之Op Symbol、RegExp值、陣列值(請改用$in)、欄位層$and/$or�
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line785">line 785</a>
+        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line784">line 784</a>
     </li></ul></dd>
     
 
@@ -3025,7 +3033,7 @@ sequelize之Op Symbol、RegExp值、陣列值(請改用$in)、欄位層$and/$or�
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line1214">line 1214</a>
+        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line1213">line 1213</a>
     </li></ul></dd>
     
 
@@ -3409,7 +3417,7 @@ mssql因綁定參數數量上限會由驅動層自動拆為多語句送出，實
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line1423">line 1423</a>
+        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line1422">line 1422</a>
     </li></ul></dd>
     
 
@@ -3750,7 +3758,7 @@ data或option不可讀者整批reject(invalid data: must be a readable value、i
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line1784">line 1784</a>
+        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line1783">line 1783</a>
     </li></ul></dd>
     
 
@@ -4135,7 +4143,7 @@ sequelize之Op Symbol、RegExp值、陣列值(請改用$in)、欄位層$and/$or�
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line944">line 944</a>
+        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line943">line 943</a>
     </li></ul></dd>
     
 
@@ -4471,7 +4479,7 @@ sequelize之Op Symbol、RegExp值、陣列值(請改用$in)、欄位層$and/$or�
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line1057">line 1057</a>
+        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line1056">line 1056</a>
     </li></ul></dd>
     
 
@@ -4797,7 +4805,7 @@ sequelize之Op Symbol、RegExp值、陣列值(請改用$in)、欄位層$and/$or�
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Tue Dec 15 2026 11:56:22 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Tue Dec 15 2026 16:03:59 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>

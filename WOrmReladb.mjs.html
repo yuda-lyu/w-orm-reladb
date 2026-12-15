@@ -60,6 +60,7 @@ import evem from 'wsemi/src/evem.mjs'
 import genPm from 'wsemi/src/genPm.mjs'
 import genIDSeq from 'wsemi/src/genIDSeq.mjs'
 import isarr from 'wsemi/src/isarr.mjs'
+import isarr0 from 'wsemi/src/isarr0.mjs'
 import isearr from 'wsemi/src/isearr.mjs'
 import iseobj from 'wsemi/src/iseobj.mjs'
 import isbol from 'wsemi/src/isbol.mjs'
@@ -80,6 +81,7 @@ import _genModelsByTabs from './genModelsByTabs.mjs'
 import getSqlStmt from './getSqlStmt.mjs'
 import dropUnopenedConn from './dropUnopenedConn.mjs'
 import mergeOptLog from './mergeOptLog.mjs'
+import getPragmaKeySql from './getPragmaKeySql.mjs'
 import { ownErr, isOwnErr } from './ownErr.mjs'
 import cvFind, { getColKind, getColScale, normPk, chkWf, isOwnPk, chkFindShape, genDateChecker } from './cvFind.mjs'
 
@@ -128,12 +130,17 @@ let readOpt = (opt, k) => {
 }
 
 
-//chkOptReadable, 建構設定opt之成員經判斷函數(isestr、isbol)判為無效後之可讀性探針(R23): 值不可讀者(已撤銷之Proxy、Symbol.toStringTag拋錯者等)拋固定詞彙, 不被當成型別不符而改用預設;
-//可讀而型別不符者(含未給)回傳(呼叫端依既有行為改用預設); 探針只置於判斷函數回false之後, 有效輸入不多讀
-let chkOptReadable = (opt, k) => {
-    if (chkReadable(readOpt(opt, k)) !== '') {
+//pickOpt, 讀取建構設定optIn之成員k恰一次(含存取器, 第1204項V11): 經判斷函數isOk(isestr、isbol)判為有效者取用; 判為無效者以chkReadable分辨[不可讀]與[型別不符](R23):
+//不可讀者(已撤銷之Proxy、Symbol.toStringTag拋錯者等)拋固定詞彙, 不被當成未給而改用預設; 可讀而型別不符者(含未給)回傳預設值def(依既有行為); 結果由呼叫端寫入本套件自有之物件, 不寫回optIn(V9)
+let pickOpt = (optIn, k, isOk, def) => {
+    let v = readOpt(optIn, k)
+    if (isOk(v)) {
+        return v
+    }
+    if (chkReadable(v) !== '') {
         throw new Error(getUnreadableMsg(`opt.${k}`))
     }
+    return def
 }
 
 
@@ -178,6 +185,11 @@ let chkOptReadable = (opt, k) => {
  * 與data本身不可讀同一通道與詞彙(invalid data: must be a readable value，reject且error事件恰一次、data為null，資料庫不變；複製處不分辨頂層或巢狀、不可讀或無法複製)。
  * 複製之後才讀取之原型存取器與繼承之存取器等所拋之外來錯誤，屬診斷出口(經遮罩之外來錯誤)而不轉為上述固定詞彙(已知限制，見R23)
  *
+ * 注意: 建構時opt只讀不寫(第1204項, V9)：不新增、不改動、不刪除呼叫端opt之任何鍵(凍結、封存、禁止擴充、只有getter之鍵與Proxy之set陷阱皆不影響建構)；各鍵恰讀取一次(存取器不被多讀)，
+ * 業務鍵(url至useEncryption)先於診斷選項(logDetail、funLog)讀取(V11)。opt為原始值(5、'abc'等)者維持原TypeError，null維持原Cannot read properties of null
+ *
+ * 注意: sqlite加密(opt.useEncryption)之PRAGMA key之帳號與密碼含單引號時，以兩個單引號轉義(第1204項, RD4)，不再使指令斷裂
+ *
  * @class
  * @param {Object} [opt={}] 輸入設定物件，預設{}
  * @param {String} [opt.url='mssql://username:password@localhost:1433'] 輸入連接資料庫字串，資料庫可選'mssql'、'sqlite'、'mysql'、'mariadb'、'postgres'，預設'mssql://username:password@localhost:1433'。格式不合者建構時拋出Error(訊息前綴如invalid host in opt.url)，訊息內回顯之url只含scheme：scheme為上列五者之一時為'&lt;scheme>://***'，其餘(含無://者)整段為***，不回顯主機、帳號與密碼(wsemi之maskDiagUrl)
@@ -201,46 +213,27 @@ function WOrmReladb(opt = {}) {
     let sequelize = null
 
 
+    //optIn, 呼叫端所給之opt只讀不寫(第1204項V9): 各鍵恰讀一次(含存取器, V11), 結果寫入本套件自有之物件opt(本函數內與各函數所用之opt皆為此快照), 不新增、不改動、不刪除呼叫端opt之任何鍵
+    //(凍結、封存、禁止擴充、只有getter之鍵與Proxy之set陷阱皆不影響建構); 讀取順序: 業務鍵(url至useEncryption)先於診斷選項(logDetail、funLog, 見mergeOptLog之呼叫處)
+    let optIn = opt
+    opt = {}
+    if (optIn !== null &amp;&amp; Object(optIn) !== optIn) {
+        optIn.url = undefined //opt為原始值(5、'abc'、true等): 前版以opt.url賦值於strict mode拋TypeError(維持); 賦值之值不使用, 不寫入任何呼叫端之物件; null由readOpt之讀取拋原TypeError(Cannot read properties of null)
+    }
+
     //default
     //第557項(R23): 各成員經readOpt讀取(opt容器不可讀 → invalid opt; 成員為存取器而拋錯 → invalid opt.&lt;名>; 皆同步throw固定詞彙), 經判斷函數(isestr、isbol)判為無效後再以chkReadable分辨[不可讀]與[型別不符],
     //不可讀者同步throw固定詞彙invalid opt.&lt;名>: must be a readable value, 不被當成未給而改用預設; 可讀而型別不符者照舊用預設
-    if (!isestr(readOpt(opt, 'url'))) {
-        chkOptReadable(opt, 'url')
-        opt.url = 'mssql://username:password@localhost:1433'
-    }
-    if (!isestr(readOpt(opt, 'db'))) {
-        chkOptReadable(opt, 'db')
-        opt.db = 'worm'
-    }
-    if (!isestr(readOpt(opt, 'cl'))) {
-        chkOptReadable(opt, 'cl')
-        opt.cl = 'test'
-    }
-    if (!isestr(readOpt(opt, 'fdModels'))) {
-        chkOptReadable(opt, 'fdModels')
-        opt.fdModels = './models'
-    }
-    if (!isestr(readOpt(opt, 'modelType'))) {
-        chkOptReadable(opt, 'modelType')
-        opt.modelType = 'js'
-    }
-    opt.logging = (readOpt(opt, 'logging') === true)
-    if (!isestr(readOpt(opt, 'pk'))) {
-        chkOptReadable(opt, 'pk')
-        opt.pk = 'id'
-    }
-    if (!isbol(readOpt(opt, 'autoGenPk'))) {
-        chkOptReadable(opt, 'autoGenPk')
-        opt.autoGenPk = true
-    }
-    if (!isbol(readOpt(opt, 'useStable'))) {
-        chkOptReadable(opt, 'useStable')
-        opt.useStable = true
-    }
-    if (!isestr(readOpt(opt, 'storage'))) {
-        chkOptReadable(opt, 'storage')
-        opt.storage = './worm.db' //storage, only use for sqlite
-    }
+    opt.url = pickOpt(optIn, 'url', isestr, 'mssql://username:password@localhost:1433')
+    opt.db = pickOpt(optIn, 'db', isestr, 'worm')
+    opt.cl = pickOpt(optIn, 'cl', isestr, 'test')
+    opt.fdModels = pickOpt(optIn, 'fdModels', isestr, './models')
+    opt.modelType = pickOpt(optIn, 'modelType', isestr, 'js')
+    opt.logging = (readOpt(optIn, 'logging') === true)
+    opt.pk = pickOpt(optIn, 'pk', isestr, 'id')
+    opt.autoGenPk = pickOpt(optIn, 'autoGenPk', isbol, true)
+    opt.useStable = pickOpt(optIn, 'useStable', isbol, true)
+    opt.storage = pickOpt(optIn, 'storage', isestr, './worm.db') //storage, only use for sqlite
 
 
     //儲存位址名稱(opt.db、opt.cl、opt.url、opt.storage)含孤立代理碼元者建構時即拋出(第66項, R13):
@@ -254,10 +247,7 @@ function WOrmReladb(opt = {}) {
     }
 
     let storageRaw = opt.storage //呼叫端所給之形式(相對路徑等), 供診斷輸出之秘密(儲存路徑)使用與sqlite之拒收判斷(R20); opt.storage於dialect確定後才path.resolve
-    if (!isbol(readOpt(opt, 'useEncryption'))) {
-        chkOptReadable(opt, 'useEncryption')
-        opt.useEncryption = false
-    }
+    opt.useEncryption = pickOpt(optIn, 'useEncryption', isbol, false)
 
 
     //ee, 採wsemi之evem(即eventemitter3), 其於'error'無監聽者時僅回傳false而不拋出,
@@ -348,7 +338,16 @@ function WOrmReladb(opt = {}) {
     //預設只輸出固定標籤與不含個資之摘要, opt.logDetail輸出遮罩後細節, opt.funLog取代console; 建構時取快照optLog(各選項型別錯誤者用預設), 其後各路徑共用, 不再讀取使用端的opt
     //cfg為本套件之宣告: 秘密(opt.url、帳號、密碼; sqlite另含資料庫檔案路徑)、樣式pragmaKey(sqlite加密時PRAGMA key之值)、代碼集合、錯誤類別名、巢狀錯誤鍵(sequelize包裝驅動錯誤之original、parent)、safe之鍵;
     //細節以detail清單遮罩(憑證、單獨帳號、儲存路徑), 對外之錯誤值(diag.err、diag.mask)以reject清單遮罩(只含憑證, dspec Q3)
-    let optLog = mergeOptLog({ logging: false, logDetail: false, funLog: null }, opt)
+    //logDetail與funLog於全部業務鍵之後才由optIn讀取(各恰一次, V11); 讀取拋錯者視同未給(沿用預設, 不放寬輸出, 同mergeOptLog之處置); logging取自上方業務鍵之快照(不再讀optIn)
+    let readDiag = (k) => {
+        try {
+            return optIn[k]
+        }
+        catch (err) {
+            return undefined
+        }
+    }
+    let optLog = mergeOptLog({ logging: false, logDetail: false, funLog: null }, { logging: opt.logging, logDetail: readDiag('logDetail'), funLog: readDiag('funLog') })
     let cfg = {
         secrets: getDiagSecrets({ urls: [opt.url], username, password, paths: dialect === 'sqlite' ? [storageRaw, path.normalize(storageRaw), opt.storage] : [] }),
         patterns: ['pragmaKey'],
@@ -666,7 +665,7 @@ function WOrmReladb(opt = {}) {
         }
         for (let k of ['group', 'having']) {
             let v = get(sc, k)
-            if (v !== undefined &amp;&amp; v !== null &amp;&amp; !(Array.isArray(v) &amp;&amp; v.length === 0)) {
+            if (v !== undefined &amp;&amp; v !== null &amp;&amp; !isarr0(v)) {
                 bads.push(k)
             }
         }
@@ -871,7 +870,7 @@ function WOrmReladb(opt = {}) {
             sequelize = new Sequelize(opt.db, username, password, optSeq)
             if (opt.useEncryption &amp;&amp; dialect === 'sqlite') {
                 await sequelize.query('PRAGMA cipher_compatibility = 4') //設置sqlite密鑰相容性
-                await sequelize.query(`PRAGMA key = '${username}:${password}'`) //設置slqite密碼為${username}:${password}, 為使用者名稱與密碼用冒號分隔
+                await sequelize.query(getPragmaKeySql(username, password)) //設置slqite密碼為${username}:${password}, 為使用者名稱與密碼用冒號分隔, 其中單引號改為兩個單引號(SQL字串字面值之跳脫, 第1204項RD4)
             }
         }
         catch (errSeq) {
@@ -954,7 +953,7 @@ function WOrmReladb(opt = {}) {
             // })
         }
         else {
-            return Promise.reject('invalid sequelize')
+            return Promise.reject(ownErr('invalid sequelize')) //本套件各函數之固定詞彙reject皆為Error物件(ownErr登記, 同invalid find、invalid data), 第1204項RD7由字串改為Error(訊息不變)
         }
         return t
     }
@@ -2348,22 +2347,29 @@ function WOrmReladb(opt = {}) {
      *
      * include from: [w-auto-sequelize](https://github.com/yuda-lyu/w-auto-sequelize)
      *
-     * 失敗一律reject(w-auto-sequelize 1.0.53起，本函數直接回傳其promise)：建表清單、描述表、外鍵查詢、連線、建立輸出資料夾與寫出models檔失敗皆reject，不再只記錄診斷輸出而以空或部分結果resolve(亦不再有永不settle者)，失敗時不寫出任何models檔；診斷輸出照舊先於reject寫出。資料庫沒有任何資料表不是失敗，resolve空結果{ tables: {}, foreignKeys: {} }
+     * 失敗一律reject(w-auto-sequelize 1.0.53起，本函數直接回傳其promise)：建表清單、描述表、外鍵查詢、連線、建立輸出資料夾與寫出models檔失敗皆reject，不再只記錄診斷輸出而以空或部分結果resolve(亦不再有永不settle者)；除寫出某個models檔本身失敗者(已寫出之檔不回復)外，失敗時不寫出任何models檔；診斷輸出照舊先於reject寫出。資料庫沒有任何資料表不是失敗，resolve空結果{ tables: {}, foreignKeys: {} }
+     *
+     * 表名不可作為檔名(wsemi之isFileName判定：含路徑分隔字元、為.或..、含NUL，Windows另含&lt;>:"|?*與控制字元，或為空)者，w-auto-sequelize 1.0.118起整批reject固定字串invalid table name: not usable as a file name (m of n tables, first at index i), no model file written(不含該表名，只以筆數與序號定位)，先於建立輸出資料夾、不寫任何檔；
+     * 寫入models檔之表名與欄名由w-auto-sequelize轉為字串字面值，含引號、反斜線、換行等字元者不再使整個檔案無法載入(本函數不改其產出)
      *
      * 診斷輸出(sql紀錄與建表、外鍵查詢失敗)經本套件單一出口：預設承接建構時之opt.logging、opt.logDetail、opt.funLog，標籤加前綴'genModelsByDB '(如'genModelsByDB sql'、'genModelsByDB tables catch')，option內給予者(型別正確)覆寫單次呼叫；連線字串、帳號、密碼與sqlite檔案路徑(含opt.url、option.username、option.password、option.storage)於細節皆以***遮罩
      *
      * option不可讀(已撤銷之Proxy、ownKeys陷阱或Symbol.toStringTag拋錯之物件)或其成員為存取器而拋錯者，展開時即同步throw固定詞彙invalid option: must be a readable value(不含原例外文字，不連線；第557項, R23)
      *
-     * reject與同步拋出之值為w-auto-sequelize所給(其固定詞彙如need username原樣；後端錯誤中單次呼叫之憑證已由w-auto-sequelize遮罩)
+     * reject之值為w-auto-sequelize所給(其固定詞彙如need username原樣；後端錯誤中單次呼叫之憑證已由w-auto-sequelize遮罩)；w-auto-sequelize 1.0.118起參數無效亦reject、不同步拋出(本函數不包裝、不吞掉其promise)，
+     * 本函數自身之同步throw只有option不可讀之invalid option: must be a readable value，以及option.storage非字串時path.resolve之TypeError(既有行為)
+     *
+     * option.db與option.fdModels(型別正確即非空字串者)優先於建構時之opt.db與opt.fdModels，models檔寫於option.fdModels所指之資料夾(第1204項RD5；前版以建構時之值蓋掉單次呼叫之option.db與option.fdModels)；
+     * 型別不符或未給者沿用建構時之值(opt.db預設'worm'、opt.fdModels預設'./models')
      *
      * @memberOf WOrmReladb
      * @param {Object} [option={}] 輸入設定物件，預設{}
      * @param {String} [option.storage='./worm.db'] 輸入sqlite資料庫檔案位置字串，預設'./worm.db'
-     * @param {String} [option.db='worm'] 輸入資料庫名稱字串，預設'worm'
+     * @param {String} [option.db] 輸入資料庫名稱字串，優先於建構時之opt.db(預設'worm')，型別不符或未給者沿用建構時之opt.db
      * @param {String} [option.username='username'] 輸入使用者名稱字串，預設'username'
      * @param {String} [option.password='password'] 輸入密碼字串，預設'password'
      * @param {String} [option.dialect='mssql'] 輸入資料庫種類字串，預設'mssql'，可選'mssql', 'sqlite', 'mysql', 'mariadb', 'postgres'
-     * @param {String} [option.fdModels='./models'] 輸入models儲存的資料夾名稱字串，預設'./models'
+     * @param {String} [option.fdModels] 輸入models儲存的資料夾名稱字串，優先於建構時之opt.fdModels(預設'./models')，型別不符或未給者沿用建構時之opt.fdModels
      * @param {String} [option.host='localhost'] 輸入連線主機host位址字串，預設'localhost'
      * @param {Integer} [option.port=1433] 輸入連線主機port整數，預設1433
      * @param {Boolean} [option.logging] 輸入是否紀錄實際執行的sql指令布林值，預設承接建構時之opt.logging，型別錯誤者沿用建構時之設定。為true時預設只輸出敘述種類(如'genModelsByDB sql { stmt: 'SELECT' }')，sql全文需搭配logDetail或funLog
@@ -2395,17 +2401,11 @@ function WOrmReladb(opt = {}) {
             throw ownErr(getUnreadableMsg('option'))
         }
 
-        //database
-        if (!option.db) {
-            option.db = 'worm'
-        }
-        option.database = opt.db
+        //database, option.db(非空字串)優先於建構時opt.db, 型別不符或未給者沿用建構時opt.db(第1204項RD5; 前版以建構時值蓋掉option.db, 其預設'worm'為死碼)
+        option.database = isestr(option.db) ? option.db : opt.db
 
-        //directory
-        if (!option.fdModels) {
-            option.fdModels = './models'
-        }
-        option.directory = opt.fdModels
+        //directory, option.fdModels(非空字串)優先於建構時opt.fdModels, 型別不符或未給者沿用建構時opt.fdModels; models檔寫於其指向之資料夾
+        option.directory = isestr(option.fdModels) ? option.fdModels : opt.fdModels
 
         //storage
         let storageCallRaw = option.storage
@@ -2445,7 +2445,13 @@ function WOrmReladb(opt = {}) {
     /**
      * 由資料表物件生成各資料表的models資料
      *
-     * 診斷輸出(產生之檔案路徑、寫檔失敗之錯誤)經本實例之單一出口(遵守opt.logDetail、opt.funLog)：標籤為'generate file:'、'save file catch'，預設只輸出{ name, type }與錯誤類別、代碼，路徑與錯誤原文為細節；寫檔失敗只記錄、不拋錯
+     * 診斷輸出(產生之檔案路徑、寫檔失敗之錯誤)經本實例之單一出口(遵守opt.logDetail、opt.funLog)：標籤為'generate file:'、'save file catch'，預設只輸出{ name, type }與錯誤類別、代碼，路徑與錯誤原文為細節；主鍵為TEXT型別之欄位改為STRING並以固定標籤提示(第1204項RD1)
+     *
+     * 寫入模型檔之外來文字(表名、欄名)一律轉為字串字面值(js)或先建物件再序列化(json)，含引號、反斜線、換行、U+2028、U+2029等字元者只是資料，不會成為程式碼(第1204項, R29)；
+     * 型別名須為sequelize之DataTypes之鍵(如STRING、INTEGER、'DOUBLE PRECISION'；不接受STRING(100)、DataTypes.STRING等寫法)，表名須可作為檔名(wsemi之isFileName，且不含孤立代理碼元)：
+     * 有任一不合者整批同步throw固定詞彙(invalid type: not a sequelize DataTypes name、invalid table name: not usable as a file name，含筆數與首個序號、no model file written，不回顯名稱與型別名)，先於建立資料夾與寫出任何檔案
+     *
+     * 建立資料夾失敗同步throw invalid fd: can not create the folder(不寫任何檔)；某檔寫出失敗則先記錄診斷輸出再同步throw can not write model file (file 第幾個 of 共幾個, 其前已寫出幾個)，已寫出者不回復、其後之表不寫(前版只記錄而繼續，呼叫端無從得知)，訊息不含路徑與系統錯誤原文
      *
      * fd、tabs、tabs內之欄位型別與opt不可讀(已撤銷之Proxy、Symbol.toStringTag或ownKeys陷阱拋錯之物件，或成員為存取器而拋錯者)時，於建立資料夾與寫出任何檔案之前同步throw固定詞彙invalid fd、invalid tabs、invalid opt、invalid opt.type: must be a readable value(不含原例外文字；第557項, R23)，不被當成未給而寫入預設資料夾，亦不把不可讀之值當型別字串寫入models檔
      *
@@ -2547,7 +2553,7 @@ export default WOrmReladb
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Tue Dec 15 2026 11:56:22 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Tue Dec 15 2026 16:03:59 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>
