@@ -8,13 +8,15 @@ import isestr from 'wsemi/src/isestr.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
 import fsCreateFolder from 'wsemi/src/fsCreateFolder.mjs'
 import chkReadable from 'wsemi/src/chkReadable.mjs'
+import cvJsKey from 'wsemi/src/cvJsKey.mjs'
+import cvJsStr from 'wsemi/src/cvJsStr.mjs'
 import getDiag from 'wsemi/src/getDiag.mjs'
-import { jsStr, jsKey, json5Text } from './jsStr.mjs'
+import json5Text from './json5Text.mjs'
 import isModelFileName from './isModelFileName.mjs'
 
 
 //第1204項(rd1204, rulebook R29): 寫入模型檔之外來文字(表名、欄名、型別名)是資料, 不可信也不保證只含英數;
-//本檔不得以字串拼接、權杖取代({name}、{fields})、JSON5文字再解析等方式組出外來文字, 一律經./jsStr.mjs之單一出口轉為字串字面值(js)或先建物件再序列化(json);
+//本檔不得以字串拼接、權杖取代({name}、{fields})、JSON5文字再解析等方式組出外來文字, 一律經wsemi之cvJsStr、cvJsKey轉為字串字面值(js)或經./json5Text.mjs先建物件再序列化(json)(第1238項起, 跳脫規則之擁有者為wsemi);
 //本檔無模組層可變狀態(前版之fieldsAll於呼叫間累積, 後一次呼叫之欄名恰為"DataTypes.<先前用過之型別>"字樣時會被誤取代為程式碼); 有守門測試掃描本檔(test/tools/genGuard.mjs)
 
 //SAFE_KEYS, 本模組診斷摘要safe用到之鍵(errType與errCode由wsemi恆含): name(表名)、type(檔案類型js或json)
@@ -121,9 +123,9 @@ function getFields(norm) {
 }
 
 //getDtRef, js模型檔內型別之運算式: DataTypes之鍵為識別字者為DataTypes.<鍵>, 否則(如'DOUBLE PRECISION')為DataTypes["<鍵>"]; 鍵取自DT_NAMES(程式庫自身之字串)
-let getDtRef = (dt) => /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(dt) ? `DataTypes.${dt}` : `DataTypes[${jsStr(dt, '"')}]`
+let getDtRef = (dt) => /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(dt) ? `DataTypes.${dt}` : `DataTypes[${cvJsStr(dt, { quote: '"' })}]`
 
-//getJsFields, js模型檔內欄位物件之原始碼(縮排與前版相同; 無欄位者為{}): 欄名一律經jsKey轉為字串字面值(雙引號), 型別為getDtRef, 其餘為本套件之布林與常數
+//getJsFields, js模型檔內欄位物件之原始碼(縮排與前版相同; 無欄位者為{}): 欄名一律經cvJsKey轉為字串字面值(明給雙引號), 型別為getDtRef, 其餘為本套件之布林與常數
 function getJsFields(fields) {
     let ks = Object.keys(fields)
     if (ks.length === 0) {
@@ -131,7 +133,7 @@ function getJsFields(fields) {
     }
     let rows = ks.map((k) => {
         let f = fields[k]
-        return `    ${jsKey(k)}: {\n        "type": ${getDtRef(f.type)},\n        "primaryKey": ${f.primaryKey},\n        "allowNull": ${f.allowNull},\n        "autoIncrement": false,\n        "comment": null\n    }`
+        return `    ${cvJsKey(k, { quote: '"' })}: {\n        "type": ${getDtRef(f.type)},\n        "primaryKey": ${f.primaryKey},\n        "allowNull": ${f.allowNull},\n        "autoIncrement": false,\n        "comment": null\n    }`
     })
     return `{\n${rows.join(',\n')}\n}`
 }
@@ -151,9 +153,9 @@ function getJsonModel(name, fields) {
     })
 }
 
-//getJsModel, js模型檔之內容: 表名(define與tableName兩處)與欄名皆為字串字面值, 型別為DataTypes之運算式(皆經./jsStr.mjs之單一出口或取自DT_NAMES)
+//getJsModel, js模型檔之內容: 表名(define與tableName兩處)與欄名皆為字串字面值, 型別為DataTypes之運算式(皆經wsemi之cvJsStr、cvJsKey或取自DT_NAMES)
 function getJsModel(name, fields) {
-    let nm = jsStr(name)
+    let nm = cvJsStr(name)
     return `module.exports = function(sequelize, DataTypes) {\n    return sequelize.define(${nm}, ${getJsFields(fields)}, {\n        tableName: ${nm}\n    });\n};\n    `
 }
 

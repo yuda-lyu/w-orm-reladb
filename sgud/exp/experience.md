@@ -345,3 +345,11 @@
 - **較廣測試檔之重跑每變異即一次全量**:32 檔基準約 5 分鐘,14 個變異逾 1 小時;被強制結束(`TaskStop`)後須 `mutcheck --restore <輸出夾>` 並以 journal 之 sha256 逐檔回驗 src。變異另會使測試寫出版控內之檔(`genModelsByDB` 之 `directory` 變 `undefined` 時上游改用預設 `./models`,寫入 `models/users.js`),每次跑完查 `git status` 並以 `git checkout -- <檔>` 還原;測試端宜令 `fdModels`/`option.fdModels` 一律指向 `test/_tmp/<案名>/`。
 - **全套基準**:修前基準(HEAD 快照)10007 passing / 1280 pending / 0 failing;pending 之 1280 為既有之矩陣型案(名稱形如 `val:save:insert:key:EMOJI …`,同名各 6 筆),`quiet-run` 之紀錄尾端逐案列出;改前改後比對 passing 與 pending 兩數並逐筆對照名單(列出名單之雜湊後比較)。
 - **sgud 檔過長**:本檔逾 90KB,依 `role-writer-for-sgud` §3 應整理(抽出舊經驗為 `experience_<年月日>.md`);本輪不屬範圍,未動,列於報告待辦。
+
+## 第 1238 項(2026-12-15,字串字面值出口改接 wsemi `cvJsStr`/`cvJsKey`;R29 之第 1238 項段)
+
+- **改接之三個差異點**:①wsemi 之 `cvJsStr`/`cvJsKey` 對非字串一律拋 `invalid v: must be a string`(自備版 `jsStr` 對非字串先 `String(v)`);②引號由第二參數之字串改為 `opt.quote`;③**`cvJsKey` 之預設引號為單引號**,本套件自備之 `jsKey` 為雙引號——漏給 `{ quote: '"' }` 時 `getJsFields` 之輸出全檔皆變(對拍之「`cvJsKey` 未明給雙引號」變異在磁碟模式 182 案、擷取模式 193,017 案轉紅)。
+- **`isFileName` 對數字回 `true`**(`123`、`0`、`10n`),去掉 `chkOrmStr` 時不得連 `isstr` 一併去掉;測試 `unit-ismodelfilename` S3 斷言此前提,wsemi 日後改為回 `false` 時該案轉紅,屆時可移除 `isstr`。
+- **`json5Text` 之 `RE_RAW` 仍須自備**:`JSON5.stringify` 輸出之字串不經 `cvJsStr`,DEL、C1、雙向控制字元、孤立代理仍原樣輸出,故以 `RE_RAW` 取出須跳脫者,其跳脫寫法再委由 `cvJsStr(c).slice(1, -1)`(去掉包夾之引號)取得;不另備跳脫表,使跳脫規則只有 wsemi 一個擁有者。`RE_RAW` 之範圍若少一端點(曾植入少 U+202E)對拍即紅。
+- **對拍作法**:改前 `src/` 複製為可執行副本(須同帶 `node_modules`,以複製不以連結),同一批輸入分兩種模式比對:①磁碟模式(實際呼叫 `genModelsByTabs` 寫檔後逐檔雜湊,552 案);②擷取模式(以記憶體 fs 替身擷取各寫出之檔內容,394,392 案,涵蓋 U+0000–U+FFFF 全碼元於表名、欄名、型別名之各位置)。工具之鑑別力以多寫一檔、少寫一檔、改一個數字及三項針對 wsemi 接線之變異驗過,6 項皆抓到。
+- **測試分工**:跳脫規則之逐碼元案(原 `unit-jsstr` T1–T5)改由 wsemi 之測試擁有;本套件只留接線案——四個呼叫點各自以含引號、反斜線、換行、U+2028、雙向控制字元、孤立代理、`__proto__` 之名稱產檔,經 `vm` 或 JSON5 求值後與原文逐字比對,另以 `json5Text` 單元案釘「跳脫寫法等於 `cvJsStr(c).slice(1, -1)`」。

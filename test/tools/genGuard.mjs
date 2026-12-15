@@ -1,7 +1,7 @@
 import { parseModule, walk } from './astWalk.mjs'
 
 
-//genGuard, genModelsByTabs.mjs之結構守門(第1204項, rulebook R29): 以acorn掃描原始碼, 守住[寫入模型檔之外來文字只經單一字串字面值出口(./jsStr.mjs)]之結構,
+//genGuard, genModelsByTabs.mjs之結構守門(第1204項, rulebook R29; 第1238項起出口改為wsemi之cvJsStr、cvJsKey與./json5Text.mjs): 以acorn掃描原始碼, 守住[寫入模型檔之外來文字只經單一字串字面值出口]之結構,
 //使日後新增之組字站點(樣板字串之運算式、字串拼接、取代、再解析、模組層可變狀態)於未經審查前即失敗; 判準寫成規則(violations)與站點全集(templateSites、exitCalls、builderCalls、imports),
 //全集由測試檔(unit-gen-guard.test.mjs)以人工分類之期望表逐項釘住. 掃描不受換行(LF/CRLF)影響(以AST之位置取原文, 再把空白折為單一空格).
 
@@ -12,14 +12,14 @@ const MUTATORS = ['push', 'pop', 'shift', 'unshift', 'splice', 'sort', 'reverse'
 //禁用之成員名(取代、再解析、切分重組): 外來文字不得經它們組出程式碼
 const FORBID_PROPS = ['replace', 'replaceAll', 'parse', 'split']
 
-//禁用之識別字(動態執行、JSON與JSON5直接使用: 序列化只經./jsStr.mjs之json5Text, 其含後處理)
+//禁用之識別字(動態執行、JSON與JSON5直接使用: 序列化只經./json5Text.mjs之json5Text, 其含後處理)
 const FORBID_IDS = ['eval', 'Function', 'JSON', 'JSON5', 'require', 'vm', 'replace', 'replaceAll']
 
 //組字之呼叫(站點全集釘住, 新增者須審查)
 const BUILDER_PROPS = ['join', 'concat', 'repeat', 'padStart', 'padEnd', 'fromCharCode', 'fromCodePoint']
 
-//單一出口之函數名(./jsStr.mjs)
-const EXIT_FNS = ['jsStr', 'jsKey', 'json5Text']
+//單一出口之函數名(cvJsStr、cvJsKey取自wsemi之同名檔, json5Text取自./json5Text.mjs; 匯入之來源由unit-gen-guard之匯入全集釘住)
+const EXIT_FNS = ['cvJsStr', 'cvJsKey', 'json5Text']
 
 
 let norm = (s) => s.replace(/\s+/g, ' ').trim()

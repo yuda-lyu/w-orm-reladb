@@ -5,7 +5,7 @@ import { scanGen } from './tools/genGuard.mjs'
 
 
 //第1204項(rd1204, rulebook R29): genModelsByTabs.mjs之結構守門.
-//spec句: [寫入模型檔之外來文字(表名、欄名、型別名)只經單一字串字面值出口(src/jsStr.mjs); 本檔不得有字串拼接、取代、再解析與模組層可變狀態; 樣板字串之運算式站點為已分類之全集]
+//spec句: [寫入模型檔之外來文字(表名、欄名、型別名)只經單一字串字面值出口(wsemi之cvJsStr、cvJsKey與src/json5Text.mjs, 第1238項起); 本檔不得有字串拼接、取代、再解析與模組層可變狀態; 樣板字串之運算式站點為已分類之全集]
 //本檔(a)釘住站點全集(逐項人工分類, 新增站點未經審查即失敗); (b)以夾具自測每條規則抓得到、不誤報, 且LF與CRLF結果相同
 
 
@@ -33,12 +33,12 @@ let EXPECTED_TEMPLATES = [
     ['genModelsByTabs', 'nTabs', 2, 'num'],
     ['genModelsByTabs', 'name', 1, 'path'],
     ['genModelsByTabs', 'type', 1, 'path'],
+    ['getDtRef', 'cvJsStr(dt, { quote: \'"\' })', 1, 'exit'], //明給雙引號(與前版逐位元組相同), 引號之值由運算式文字釘住
     ['getDtRef', 'dt', 1, 'lib'],
-    ['getDtRef', 'jsStr(dt, \'"\')', 1, 'exit'],
+    ['getJsFields', 'cvJsKey(k, { quote: \'"\' })', 1, 'exit'], //cvJsKey之預設為單引號, 須明給雙引號(與前版逐位元組相同)
     ['getJsFields', 'f.allowNull', 1, 'const'],
     ['getJsFields', 'f.primaryKey', 1, 'const'],
     ['getJsFields', 'getDtRef(f.type)', 1, 'lib'],
-    ['getJsFields', 'jsKey(k)', 1, 'exit'],
     ['getJsFields', 'rows.join(\',\\n\')', 1, 'composed'],
     ['getJsModel', 'getJsFields(fields)', 1, 'composed'],
     ['getJsModel', 'nm', 2, 'exit'],
@@ -47,10 +47,10 @@ let EXPECTED_TEMPLATES = [
 
 //EXPECTED_EXITS, 單一出口之呼叫與別名全集(外來文字只由此進入檔內之字串)
 let EXPECTED_EXITS = [
-    ['getDtRef', 'jsStr(dt, \'"\')', 1],
-    ['getJsFields', 'jsKey(k)', 1],
+    ['getDtRef', 'cvJsStr(dt, { quote: \'"\' })', 1],
+    ['getJsFields', 'cvJsKey(k, { quote: \'"\' })', 1],
     ['getJsModel', 'alias:nm', 2],
-    ['getJsModel', 'jsStr(name)', 1],
+    ['getJsModel', 'cvJsStr(name)', 1],
     ['getJsonModel', 'json5Text({ table: name, fields: fl, options: { tableName: name, }, })', 1],
 ]
 
@@ -59,15 +59,17 @@ let EXPECTED_BUILDERS = [
     ['getJsFields', 'rows.join(\',\\n\')', 1],
 ]
 
-//EXPECTED_IMPORTS, 匯入全集(新增匯入須審查; 不得匯入json5, 序列化只經./jsStr.mjs)
+//EXPECTED_IMPORTS, 匯入全集(新增匯入須審查; 不得匯入json5, 序列化只經./json5Text.mjs; 字串字面值之出口取自wsemi之cvJsStr.mjs、cvJsKey.mjs)
 let EXPECTED_IMPORTS = [
     './isModelFileName.mjs',
-    './jsStr.mjs',
+    './json5Text.mjs',
     'fs',
     'lodash-es/each.js',
     'lodash-es/get.js',
     'sequelize',
     'wsemi/src/chkReadable.mjs',
+    'wsemi/src/cvJsKey.mjs',
+    'wsemi/src/cvJsStr.mjs',
     'wsemi/src/fsCreateFolder.mjs',
     'wsemi/src/getDiag.mjs',
     'wsemi/src/iseobj.mjs',
@@ -195,12 +197,13 @@ describe('unit-gen-guard', function() {
         })
 
         it('F7 站點全集之分類: 函數歸屬(具名函數、賦值之箭頭、匿名回調歸外層)與別名', function() {
-            let s = 'import { jsStr, jsKey } from \'./jsStr.mjs\'\n' +
-                'let f1 = (k) => `${jsKey(k)}`\n' +
-                'function f2(a) {\n    let nm = jsStr(a)\n    return [1].map((x) => `${nm}${x}`)\n}\n'
+            let s = 'import cvJsStr from \'wsemi/src/cvJsStr.mjs\'\n' +
+                'import cvJsKey from \'wsemi/src/cvJsKey.mjs\'\n' +
+                'let f1 = (k) => `${cvJsKey(k)}`\n' +
+                'function f2(a) {\n    let nm = cvJsStr(a)\n    return [1].map((x) => `${nm}${x}`)\n}\n'
             let r = scanGen(s)
-            assert.deepStrictEqual(rows(r.templateSites, ['fn', 'expr', 'n']), [['f1', 'jsKey(k)', 1], ['f2', 'nm', 1], ['f2', 'x', 1]])
-            assert.deepStrictEqual(rows(r.exitCalls, ['fn', 'call', 'n']), [['f1', 'jsKey(k)', 1], ['f2', 'alias:nm', 1], ['f2', 'jsStr(a)', 1]])
+            assert.deepStrictEqual(rows(r.templateSites, ['fn', 'expr', 'n']), [['f1', 'cvJsKey(k)', 1], ['f2', 'nm', 1], ['f2', 'x', 1]])
+            assert.deepStrictEqual(rows(r.exitCalls, ['fn', 'call', 'n']), [['f1', 'cvJsKey(k)', 1], ['f2', 'alias:nm', 1], ['f2', 'cvJsStr(a)', 1]])
         })
 
     })

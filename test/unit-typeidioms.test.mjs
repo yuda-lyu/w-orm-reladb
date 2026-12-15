@@ -19,7 +19,7 @@ let PIN = {
     'importModels.mjs': 0, //OR16
     'mergeOptLog.mjs': 0, //OR11
     'genModelsByTabs.mjs': 0, //OR12
-    'jsStr.mjs': 0,
+    'json5Text.mjs': 0, //前名jsStr.mjs(第1238項改名, 跳脫規則改由wsemi之cvJsStr擁有)
     'getPragmaKeySql.mjs': 0,
     'isModelFileName.mjs': 0,
 }
