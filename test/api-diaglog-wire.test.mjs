@@ -8,6 +8,7 @@ import diagCases from 'wsemi/src/_diagCases.mjs'
 import getDiag from 'wsemi/src/getDiag.mjs'
 import genDiagFunLog from 'wsemi/src/genDiagFunLog.mjs'
 import wo from '../src/WOrmReladb.mjs'
+import { isOwnErr } from '../src/ownErr.mjs'
 import genModelsByTabs from '../src/genModelsByTabs.mjs'
 import captureConsole from './tools/captureConsole.mjs'
 
@@ -404,7 +405,8 @@ describe('diaglog wire(R-DIAG接線)', function() {
 
         it('genTransaction: 開啟交易之外來錯誤含憑證 → reject為遮罩後之副本; 未init者為固定詞彙invalid sequelize', async function() {
             let w = wo(getOpt())
-            assert.deepStrictEqual(await settle(w.genTransaction()), { err: 'invalid sequelize' })
+            let r0 = await settle(w.genTransaction())
+            assert.ok(r0.err instanceof Error && r0.err.message === 'invalid sequelize' && isOwnErr(r0.err), String(r0.err)) //第1204項RD7: 未init之reject為ownErr登記之Error(訊息不變, 由字串改為Error)
             let si = await w.init()
             let old = Sequelize.prototype.transaction
             Sequelize.prototype.transaction = function() {

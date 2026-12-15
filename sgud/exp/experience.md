@@ -98,7 +98,7 @@
 - `defaultScope` 對 `findAll` 與 `destroy` 不對稱:`group`/`having`、required `include` 只套用於 `findAll`(實測 select=[2] destroy=3);`where` 含 `Op.and` 時 `_mergeFunction` 以 `Object.assign` 合併,cvFind 輸出之頂層 `Op.and` 覆寫 scope 條件。`chkScopeForDelAll` 原只查 limit/offset。
 - attrs 周邊:`rawAttributes[Op.and]`(Symbol 屬性)使 `mapWhereFieldNames` 把邏輯鍵映射為欄;原型上之定義被 `rawAttributes[欄名]` 讀到而自有屬性核對看不到;不可列舉屬性使 `Object.keys` 索引與 `hasOwnProperty` 分歧——以 `chkAttrs` 形狀守門(一般物件、無 Symbol 鍵、自有字串鍵皆可列舉)一次排除。
 - 測試判別力:SQL 字串比較不能鎖住「cvFind 必須轉 Date」(欄型可查得時 sequelize 自行序列化成相同 SQL,76/76 格相同)——直接走訪 cvFind 輸出斷言 Date;別名正向案之預期集合不可取自同一實作之另一入口(雙方同錯仍綠),須由 seed 數據獨立推得。
-- 工具:Edit 工具會把 `old_string`/`new_string` 內之 ` `/` ` 轉成字面字元(eslint `no-multi-str` 報錯),改以 `tmp/final/fix-ls.mjs` 腳本還原;`node -e` 內之 ` ` 亦被 harness 展開——含此類字元之檔案修改一律用 `.mjs` 腳本且以 `String.fromCharCode` 組字。
+- 工具:Edit 工具會把 `old_string`/`new_string` 內之 `\u2028`/`\u2029` 轉成字面字元(eslint `no-multi-str` 報錯),改以 `tmp/final/fix-ls.mjs` 腳本還原;`node -e` 內之 `\u2028` 亦被 harness 展開——含此類字元之檔案修改一律用 `.mjs` 腳本且以 `String.fromCharCode` 組字。
 
 ## 第 33 項批 1(2026-10-19,條件白名單接線;產物證據在 `主控任務夾 20261019163525 之 agent-out/run01-evidence/`)
 
@@ -161,7 +161,7 @@
 ## reladb-run01(2026-10-28,診斷輸出之單一出口 R17;Gitea issue #12 同型;產物 `tmp/reladb-run01/` 已清除,證據在 `主控任務夾 20261028054319 之 agent-out/reladb-run01-evidence/`)
 
 - **盤點站點要連「sequelize 之 `logging` 選項」一起看**:`opt.logging = (opt.logging === true)` 傳給 sequelize 後,sequelize 以 `console.log` 輸出 SQL 全文(另有 SEQUELIZE0002 deprecation 警告);實測(sqlite)`SELECT/DELETE` 之 where 值為**內嵌**(含主鍵與欄位值),`INSERT/UPDATE` 為 `$n` 綁定不含值(`logQueryParameters` 預設 false)。傳函數給 `logging` 時,sequelize 以 `(sql, 查詢選項)` 呼叫,**第二引數含綁定參數值,不可取用**;傳 `true` 且 `benchmark` 為真時另有行為。
-- **console 站點與錯誤文字之來源**:`emitChange`/`emitError` 之 catch 印的是**使用端訂閱函數拋的錯誤**(訊息常含資料);`initSequelize` 之 `console.log(r)` 印 model 檔載入錯誤(含絕對路徑)或驅動連線錯誤(含主機、登入名)。`genModelsByTabs.mjs` 之 TEXT 主鍵提示為不可達死碼(`o.type` 恆為 `DataTypes.xxx`)。
+- **console 站點與錯誤文字之來源**:`emitChange`/`emitError` 之 catch 印的是**使用端訂閱函數拋的錯誤**(訊息常含資料);`initSequelize` 之 `console.log(r)` 印 model 檔載入錯誤(含絕對路徑)或驅動連線錯誤(含主機、登入名)。`genModelsByTabs.mjs` 之 TEXT 主鍵提示原不可達(`o.type` 恆為 `DataTypes.xxx`,與 `'TEXT'` 比對恆假;第 1204 項已修,現主鍵 `TEXT` 改 `STRING` 並提示,見 R29——是帳本之預期功能未生效,不是死碼)。
 - **dist 打包不可引用 Node 內建模組**:`toolg/gDistRollup.mjs` 之 `external` 只列 fs/path/module,故 `getDiag.mjs` 不 import `util`(不能用 `util.types.isProxy/isNativeError`);改用 `instanceof Error`、描述子與自身內建 getter 比對。
 - **不要用 `Object.prototype.toString.call(e)` 判 Error**:會執行 `Symbol.toStringTag` getter(使用端程式);`e.stack` 於 Node 24 為自有內建存取器,只在 `d.get === STACK_GETTER`(同 realm 新建 Error 之描述子 getter)時讀取;`instanceof Error` 不執行 getter。
 - **遮罩拷貝不可沿用原型**:`Object.create(Object.getPrototypeOf(v))` 之副本會帶出繼承屬性,且繼承之 `util.inspect.custom` 於 `console.log` 格式化時執行並可印出未遮罩資料(外審 F8);副本一律普通物件/內建 `Error`(`name` 取原型鏈上之資料屬性)。
@@ -169,6 +169,7 @@
 - **回傳契約測試要有固定預期值**:同一份程式之各設定互比會把「所有設定共同之回歸」當成相等(外審 F13,變異 `nDeleted + 999` 存活);改為以**修改前 git HEAD** 程式跑同一情境產生 golden(`test/tools/diagGolden.json`)。產生法:複製 `src`/`models`,用 `git show HEAD:<檔>` 覆蓋被改之兩檔、刪 `getDiag.mjs`,以 `test/tools/diagScenario.mjs` 執行(腳本隨 `./tmp/` 清除,作法即本條)。
 - **既有測試以 console 擷取偵測 SQL 時**:`test/api-find-whitelist.mjs:155` 用 `logging:true` 且斷言輸出含 `Executing`;R17 後需加 `logDetail:true`(此為唯一被動修改之既有測試)。
 - **mssql 巢狀大條件案偶發逾時(15s)**:全套首輪 `巢狀 × 清單長度: $and 32層 × 每層99項`、`$and 4層 × 每層999項` 兩案逾時;未改碼第 2、3 輪全過,但這兩案在通過時仍耗 13.1~20.5 s(一案含 select 與 delAll 兩個請求,單請求逾時 15 s,sqlite 同案僅 1.4~4.9 s),本就貼近臨界,機器負載(全套 parallel、其他套件並行任務)一高即偶發逾時(推測,未證實根除;3 輪中 1 輪出現)。與診斷輸出無關。
+- **mssql 連線空檔中斷案 `R18-3` 偶發紅(2026-12-15,第 1204 項之全套第 3 輪)**:`test/api-connerr.mjs` 之 `after1應成功(重新取得連線)` 得 `socket hang up`(後端 `KILL` 連線後,第一個操作取到被終止之連線),同一份程式其餘 5 輪全綠;單獨重跑 R18 組(`api-mssql.test.mjs --grep R18`,5 案)於現行碼與修前基準複本各 2 次皆綠(20–31 s),無法重現。與巢狀大條件逾時同屬「真容器上之時序敏感案,全套負載下偶發」;**遇此紅先單獨重跑該組並與修前基準複本對照,再整套重跑**,不要先改碼。「連續 3 輪全綠」之判準遇此類偶發紅時,於紅輪之後追加輪次補足連續,並於報告列出全部輪次(含紅輪),不隱瞞、不重算。歸因「重連時序」為推論,未驗證。
 - **外審派工事實**:terra(`gpt-6.1-terra`/`model_reasoning_effort="max"`/`workspace-write`,cwd = 審查包夾,`work/` 放倉庫副本、`base/` 放 HEAD 之兩檔、`out/` 放產出)約 15 分完成 20 條(審查者自評高 5、中 15;我核對後皆屬實或部分屬實,其中 F4 之百分比解碼半條為誤報〔本套件不解碼 `opt.url`〕、F17 為範圍外之 sequelize 固定警告,採納修正 16 條);先做讀寫探測(以 `rg` 讀中文檔第 1 行並寫檔)通過再正式派;其強項是以獨立探測腳本證實遮罩漏洞(PRAGMA 順序、鍵名、繼承屬性、`toStringTag` getter、未捕獲例外之 stderr)與 5 個存活變異。**提示詞以功能正確性措辭、明寫探測限在 `work/` 或自建夾具**,未遇內容審查。
 - **變異腳本之錨點**:CRLF 檔(`WOrmReladb.mjs`)之多行錨點須把 `\n` 換成 `\r\n`;相同縮排之重複行(`nDeleted: nDel,` 出現 2 次)要加前導換行區別;改過原碼後,舊錨點會「出現 0 次」被略過,**須檢查「未套用」數為 0**,否則以為全殺實為沒施加。
 
@@ -184,7 +185,7 @@
 ## reladb-run03(2026-10-28,`genModelsByDB` 診斷輸出接上單一出口 R17-7;w-auto-sequelize 1.0.51;證據在 `主控任務夾 20261028054319 之 agent-out/reladb-run03-evidence/`)
 
 - **只升依賴不改碼並不會讓建構設定生效**:w-auto-sequelize 1.0.51 預設 `logging:false`、無 console,所以升版後 `genModelsByDB` 的預設輸出已靜默(「預設無輸出」案修前也是綠,屬回歸守則);但建構時的 `logging`/`logDetail`/`funLog` 完全不被承接(探測:建構 `logging:true` 無任何輸出)、失敗摘要沒有 `genModelsByDB ` 前綴、`opt.url` 不遮罩。修前紅的是「承接」「前綴」「遮罩 opt.url」這幾類案,不是「預設靜默」。
-- **`genModelsByDB` 的 `directory`/`database` 取建構時的 `opt.fdModels`/`opt.db`,不是 `option.fdModels`/`option.db`**(`WOrmReladb.mjs` `option.directory = opt.fdModels`、`option.database = opt.db`;既有行為,未動):測試若建構時 `fdModels: './models'`,`genModelsByDB` 會把產出的 model 檔寫回專案 `models/`、覆寫版控中的檔。測試一律把建構時 `fdModels` 指到 `test/_tmp/<案名>/` 內夾。
+- **`genModelsByDB` 的 `directory`/`database`**:2026-12-15 前取建構時的 `opt.fdModels`/`opt.db`(`option.fdModels`/`option.db` 被無條件蓋掉);第 1204 項(RD5)起 `option.db`、`option.fdModels` 為非空字串者優先,型別不符或未給者沿用建構時之值(R30)。測試若建構時 `fdModels: './models'` 而未給 `option.fdModels`,仍會把產出之 model 檔寫回專案 `models/`、覆寫版控中的檔;測試一律把建構時 `fdModels` 或 `option.fdModels` 指到 `test/_tmp/<案名>/` 內夾。
 - **w-auto-sequelize 的 `funLog` 只要給了函數,其 `logDetail` 就不被使用**(`getDiag` 在 `funLog !== null` 時先 return):故 `genModelsByDB` 的 `logDetail` 實際生效處是本套件 `diagCall`(以合併後的 `optLogCall` 建立),傳給 w-auto-sequelize 的 `logDetail` 只是語意一致(變異 W13 預期為等價存活)。
 - **單次覆寫要能分辨「未給」與「給 false」**:`getOptLog` 回傳預設值(`logDetail:false`),無法分辨,所以另寫 `mergeOptLog(base, opt)`:型別正確才覆寫,型別錯誤沿用 base(不放寬也不關閉)。`funLog` 無法於單次呼叫改回無(`null` 視同未給),README 已寫。
 - **兩層 `cpMask` 的顯示差異**:w-auto-sequelize 的錯誤副本保留建構子名稱(`ConnectionError [SequelizeConnectionError]`),本套件 `cpMask` 再複製一次後變成 `Error [SequelizeConnectionError]`;訊息、堆疊、`parent`/`original` 欄位內容不變。測試用 `/SQLITE_CANTOPEN: unable to open database file/` 判斷,不比類別前綴。
@@ -325,3 +326,22 @@
 
 - **版本下限不以「假設位數」之正則判**:原斷言只認兩位數修訂號,`wsemi` 升到 1.9.103 即誤紅(`^2.0.0`、`^1.10.0` 同樣誤紅);改解析宣告之 `x.y.z` 逐段數值比較。
 - **`strCompareForVersion` 取字串中第一個 `x.y.z`**:直接餵 `package.json` 宣告,`<1.9.103` 或帶版號之 git 網址會被當成下限而假綠;須先以首尾錨定之樣式取出下限,取不到即判失敗(單點變異:去掉錨點則 4 種寫法假綠)。
+
+## 第 1204 項(2026-12-15,模型檔外來文字、驗證、opt 只讀、訊息詞彙;R29–R31)
+
+- **寫入程式碼檔之外來文字:單一字串字面值出口,不用權杖取代**:前版以模板內之 `{name}`、`{fields}` 權杖與 `replace` 組檔,表名或欄名恰含權杖字樣即被誤取代;模組層 `fieldsAll` 於呼叫間累積,使後一次呼叫之欄名恰為 `DataTypes.<前次用過之型別>` 時被取代為程式碼。改為每段外來文字各經 `jsStr`/`jsKey` 一次,樣板之其餘部分為固定字串;json 檔先建物件再序列化。守門以 AST 掃描(R29 之站點全集),不以正則核對原始碼。
+- **`JSON5.stringify` 不跳脫之字元須後處理**:DEL、C1 控制字元、U+200E/200F、U+202A–202E、U+2066–2069 與孤立代理碼元皆原樣輸出;編輯器與日誌顯示會把雙向控制字元與不可見字元當成別的字。`json5Text` 之後處理逐碼元改寫為跳脫,輸出再以 JSON5 解析須取回原字串(測試對各危險字串逐一往返)。
+- **`__proto__` 欄名**:`obj['__proto__'] = v` 設定原型而不建鍵,該欄消失;以 `Object.defineProperty` 建自有鍵,js 檔之鍵寫為計算鍵 `["__proto__"]`(物件字面值之 `__proto__: v` 同樣設原型)。測試語料之 `__proto__` 自有鍵須以 `JSON.parse('{"__proto__":…}')` 構造,物件字面值寫 `'__proto__'` 構造不出。
+- **型別名與表名須先驗證再寫,整批拒絕**:`DataTypes` 之函數型鍵取自已安裝之 `Sequelize.DataTypes`(不寫死清單);表名以 wsemi `isFileName` 判可否作檔名,另拒孤立代理碼元(不能無損編為 UTF-8 檔名)。兩項檢查皆先於建立資料夾與任何寫檔,使失敗時不留半批檔案;寫出階段之失敗改為同步 throw 並寫明已寫出幾個。
+- **w-auto-sequelize 1.0.118 之行為(已安裝版本實讀)**:失敗一律 reject、不同步 throw;表名非可用檔名者整批 reject;外來文字經 `js-str.js` 跳脫;`directory` 為空字串時不寫檔。本套件之 `genModelsByDB` 不包裝其 promise;其同步 throw 只剩 `invalid option` 與 `path.resolve(option.storage)` 之 `TypeError`(後者既有、範圍外)。
+- **建構函式不改寫呼叫端 `opt`、各鍵讀一次**:舊寫法在 `opt` 上補鍵;`Object.freeze({})` 於 strict mode 拋 `TypeError`。新寫法 `optIn = opt; opt = {}` 後逐鍵經 `pickOpt` 讀一次;原始值之 `opt`(`5`、`'abc'`)須維持原 `TypeError`(舊寫法於賦值處拋),改寫後以 `optIn.url = undefined` 之賦值保留(否則 `5.url` 為 `undefined` 而靜默通過後續檢查)。存取器鍵之讀取次數與順序以計數存取器測(V11)。
+- **對拍之設計要點**:新舊兩版寫到相同之相對輸出路徑(診斷輸出含路徑,路徑不同即全數不同);一般語料(英數、底線、中日韓文字、空白)逐位相同才可談「一般輸出不變」;刻意差異逐項列出而不是以「大致相同」帶過;工具先以「多寫一檔、少寫一檔、改一個數字」三種變異驗證判得出差異。
+- **Write/Edit 之 `\uXXXX` 會被解碼**:含 U+2028/2029 之測試語料與跳脫字串改寫為 `\u{2028}`,寫入後 Grep 回驗字面值;否則檔內變成真正之行分隔字元,JS 解析不報錯、測試卻悄悄失去鑑別力。
+- **AST 守門之夾具須含「守門應攔下」之案,且夾具本身不得違反守門規則**:夾具裡寫 `k += 1` 被守門(禁用 `+=`)攔下而假失敗,改 `k++`;每條規則各有一個違反之夾具,確認守門轉紅(F 系列)。
+- **外審後補修兩處(2026-12-15)**:①`importModels` 以 `models[model.name] = model` 收集時,名為 `__proto__` 之模型檔會設定原型而不建鍵(`Object.values(models)` 少一筆、`models` 之原型被換成該模型);改以 `Object.defineProperty(models, name, { value, writable, enumerable, configurable })` 建自有鍵,測試覆蓋 js 與 json 兩路(原型未被換、自有鍵存在、`Object.values` 長度 1)。②`genModelsByTabs` 之欄位以描述物件 `{ type: … }` 給定,而 `type` 之值為不可讀者(已撤銷之 Proxy)時,原被當成「型別名無效」而拋 `invalid type` 詞彙,與「型別值直接給於欄位」之路徑(拋 `invalid tabs: must be a readable value`)不一致,且讓呼叫端誤以為是型別名寫錯;於 `normFields` 之描述物件分支對非字串之 `type` 值補做可讀性探針(`assertReadable`),不可讀即同步 throw 該固定詞彙(不建夾、不寫檔);字串不多讀。兩處皆先寫紅測試再改。
+- **外審所列而未改碼者(查證後歸類)**:①`Symbol.toStringTag` 偽造之物件被 wsemi `isobj`/`isarr`/`isarr0`(依 `Object.prototype.toString` 之標籤)與舊 `Array.isArray`/`typeof` 判得不同——主控裁示改用 wsemi 判斷函數,故不改碼,於帳本 R31 與 README 已知限制註明;②wsemi `isFileName` 無長度檢查(253 字元之 js 表名、251 字元之 json 表名附副檔名後逾 Windows 單一名稱 255 上限,250 以內正常):屬 wsemi 範圍,列回饋不在本套件繞過;③`__proto__`/`constructor`/`prototype` 欄名於 Sequelize sync 階段被丟棄,屬 Sequelize/lodash 行為,本套件只保證檔案內容正確,列需裁示。
+- **變異檢查暴露之測試盲點(首輪 66 個自訂變異,10 個預期被殺而存活)**:①**往返測試分不出「跳脫」與「原樣」**:把 `jsStr` 之正則範圍縮小(C1、雙向控制字元、U+2028/2029 不再跳脫),引號內原樣之該字元載入後值仍相同,所有往返測試照綠;須另釘文字層之寫法(逐碼元之預期跳脫寫法、檔內無原樣之須跳脫字元、成對代理與中文原樣、簡寫跳脫),並以範圍端點變異(上界少一、下界加一)驗其鑑別力。②**陣列 tabs 與輸出夾為連結**兩個分支無案(變異「鍵不轉字串」「不跟隨連結」皆存活):分支存在於程式、描述於規則,就要有案。③**縱深防禦之訊息於公開入口不可達**:`cvFind` 之 `number must be finite` 與 `value must be a string…` 二訊息,上游 wsemi `cvOrmFind` 已先以 `number is not finite`、`unsupported value type [<型別>]` 拒收,以行為案餵不進;只能以 AST 結構守門(掃 `err(…)` 第一引數),且須不分模板或串接——先前之守門只掃模板字串,字串串接為已知盲點(變異 `'…[' + v + ']'` 即落此盲點)。④**判斷「等價」前先查有無結構層之殺法**:`DataTypes[${jsStr(dt, '"')}]` 改拼接,行為等價(鍵取自已驗證之白名單),但同改動由結構守門殺死;兩個變異並列才完整。
+- **自動抽樣變異之存活者先查「所選測試檔有無涵蓋該處之既有案」**:`--test-files` 為加速只選部分測試檔時,存活者常是「涵蓋它的測試不在所選之列」(本輪 20 個存活中 9 個如此:`delAll` 之 `group`/`having` 判斷在 `api-models`、DATEONLY 之 `_sanitize` 取得在 `unit-date-write`、`shadowPk` 在 `unit-pkown`、`logging` 承接在 `api-diaglog-gen`);先以 Grep 找涵蓋該處之測試檔,改選後以 `--rerun <前輸出夾> --ids …` 重跑,不要先補案。真缺口才補(`fdModels` 預設值無案;`PRAGMA key` 缺 `await` 因既有案令第一道 PRAGMA 即失敗而到不了第二道,補「第一道成功、第二道失敗」之案,並以 sqlite3 代替未安裝之 sqlcipher、替換 `Sequelize.prototype.query` 實跑)。
+- **較廣測試檔之重跑每變異即一次全量**:32 檔基準約 5 分鐘,14 個變異逾 1 小時;被強制結束(`TaskStop`)後須 `mutcheck --restore <輸出夾>` 並以 journal 之 sha256 逐檔回驗 src。變異另會使測試寫出版控內之檔(`genModelsByDB` 之 `directory` 變 `undefined` 時上游改用預設 `./models`,寫入 `models/users.js`),每次跑完查 `git status` 並以 `git checkout -- <檔>` 還原;測試端宜令 `fdModels`/`option.fdModels` 一律指向 `test/_tmp/<案名>/`。
+- **全套基準**:修前基準(HEAD 快照)10007 passing / 1280 pending / 0 failing;pending 之 1280 為既有之矩陣型案(名稱形如 `val:save:insert:key:EMOJI …`,同名各 6 筆),`quiet-run` 之紀錄尾端逐案列出;改前改後比對 passing 與 pending 兩數並逐筆對照名單(列出名單之雜湊後比較)。
+- **sgud 檔過長**:本檔逾 90KB,依 `role-writer-for-sgud` §3 應整理(抽出舊經驗為 `experience_<年月日>.md`);本輪不屬範圍,未動,列於報告待辦。

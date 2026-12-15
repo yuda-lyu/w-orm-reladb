@@ -464,11 +464,12 @@ describe('diaglog', function() {
         })
 
         it('genModelsByTabs: 檔案路徑預設不輸出, logDetail還原, funLog收完整路徑', async function() {
-            //註: genModelsByTabs.mjs之TEXT主鍵提示站(getField內o.type === 'TEXT')於現況不可達(o.type恆為'DataTypes.xxx'前綴字串), 無從以輸入觸發, 該站改走diag由靜態掃描(單一出口)涵蓋
+            //註: TEXT主鍵提示站(第1204項RD1修正前為恆假之死分支, 無從以輸入觸發; 現可達)亦經diag單一出口, 本案以TEXT主鍵觸發並斷言其固定標籤
             let tabs = { tgen1: { id: { type: 'TEXT', pk: true }, name: 'TEXT' } }
             let a = await capture(() => wo(getOpt()).genModelsByTabs(dirGen, tabs, { type: 'js' }))
             let ta = a.lines.join('\n')
             assert.ok(a.lines.some((v) => v.indexOf('generate file') >= 0), ta)
+            assert.ok(a.lines.some((v) => v.indexOf('Can not use TEXT type for primary key') >= 0), ta)
             assert.ok(ta.indexOf('api-diaglog') < 0 && ta.indexOf('tgen1.js') < 0, `預設不得輸出檔案路徑: ${ta}`)
             let b = await capture(() => wo(getOpt({ logDetail: true })).genModelsByTabs(dirGen, tabs, { type: 'js' }))
             assert.ok(b.lines.some((v) => v.indexOf('generate file') >= 0 && v.indexOf('tgen1.js') >= 0), b.lines.join('\n'))
@@ -479,18 +480,29 @@ describe('diaglog', function() {
             assert.ok(fs.existsSync(`${dirGen}/tgen1.js`))
         })
 
-        it('genModelsByTabs寫檔失敗: 預設只列錯誤類別與代碼(不含路徑), logDetail輸出錯誤副本(錯誤自帶之path於細節遮罩, wsemi之R-DIAG-01); 不拋錯', async function() {
+        it('genModelsByTabs寫檔失敗: 預設只列錯誤類別與代碼(不含路徑), logDetail輸出錯誤副本(錯誤自帶之path於細節遮罩, wsemi之R-DIAG-01); 其後同步throw固定詞彙(第1204項: 前版只記錄不拋錯), 訊息不含路徑與系統錯誤原文', async function() {
             let fd = `${dirGen}/clash`
             fs.mkdirSync(`${fd}/tclash.js`, { recursive: true }) //以同名資料夾使writeFileSync失敗(EISDIR)
             let tabs = { tclash: { id: { type: 'STRING', pk: true } } }
-            let a = await capture(() => wo(getOpt()).genModelsByTabs(fd, tabs))
+            let tryGen = (opt) => async () => {
+                try {
+                    wo(getOpt(opt)).genModelsByTabs(fd, tabs)
+                    return null
+                }
+                catch (err) {
+                    return err
+                }
+            }
+            let a = await capture(tryGen())
             let ta = a.lines.join('\n')
             assert.ok(a.lines.some((v) => v.indexOf('save file') >= 0 && v.indexOf('EISDIR') >= 0), ta)
             assert.ok(ta.indexOf('tclash.js') < 0 && ta.indexOf('api-diaglog') < 0, `預設不得輸出路徑: ${ta}`)
-            let b = await capture(() => wo(getOpt({ logDetail: true })).genModelsByTabs(fd, tabs))
+            assert.ok(a.res instanceof Error && a.res.message === 'can not write model file (file 1 of 1, 0 written before it)', String(a.res && a.res.message))
+            let b = await capture(tryGen({ logDetail: true }))
             let tb = b.lines.join('\n')
             assert.ok(b.lines.length === 1 && tb.indexOf('save file catch Error: EISDIR: illegal operation on a directory, open \'***\'') === 0, tb.slice(0, 300))
             assert.ok(tb.indexOf('tclash.js') < 0 && tb.indexOf('code: \'EISDIR\'') >= 0, tb.slice(0, 300))
+            assert.ok(b.res instanceof Error && b.res.message === 'can not write model file (file 1 of 1, 0 written before it)' && b.res.message.indexOf('EISDIR') < 0 && b.res.message.indexOf('tclash') < 0, String(b.res && b.res.message))
         })
 
     })

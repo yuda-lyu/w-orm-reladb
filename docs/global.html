@@ -148,7 +148,7 @@
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="cvFind.mjs.html">cvFind.mjs</a>, <a href="cvFind.mjs.html#line851">line 851</a>
+        <a href="cvFind.mjs.html">cvFind.mjs</a>, <a href="cvFind.mjs.html#line855">line 855</a>
     </li></ul></dd>
     
 
@@ -321,7 +321,7 @@ strictPk為false(預設)時行為與第557項以前相同(del不使用, 其無�
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="cvFind.mjs.html">cvFind.mjs</a>, <a href="cvFind.mjs.html#line952">line 952</a>
+        <a href="cvFind.mjs.html">cvFind.mjs</a>, <a href="cvFind.mjs.html#line956">line 956</a>
     </li></ul></dd>
     
 
@@ -611,7 +611,7 @@ $eq $ne $gt $gte $lt $lte(純量)、$in $nin(純量陣列)、$and $or(條件物�
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="cvFind.mjs.html">cvFind.mjs</a>, <a href="cvFind.mjs.html#line1256">line 1256</a>
+        <a href="cvFind.mjs.html">cvFind.mjs</a>, <a href="cvFind.mjs.html#line1260">line 1260</a>
     </li></ul></dd>
     
 
@@ -996,7 +996,7 @@ $eq $ne $gt $gte $lt $lte(純量)、$in $nin(純量陣列)、$and $or(條件物�
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="cvFind.mjs.html">cvFind.mjs</a>, <a href="cvFind.mjs.html#line652">line 652</a>
+        <a href="cvFind.mjs.html">cvFind.mjs</a>, <a href="cvFind.mjs.html#line656">line 656</a>
     </li></ul></dd>
     
 
@@ -1153,7 +1153,12 @@ $eq $ne $gt $gte $lt $lte(純量)、$in $nin(純量陣列)、$and $or(條件物�
 本函數只以下列固定標籤呼叫diag(label, safe, getDetail)與diag.brief(err)，不以呼叫端之值組成label：
 'generate file:'(safe為{ name, type }，細節為檔案路徑)、'save file catch'(safe為{ name, type, errType, errCode }，細節為寫檔之錯誤)、
 'Can not use TEXT type for primary key. It will change type to STRING automatically.'(無safe)；safe之name為表名、type為'js'或'json'，呼叫端之safeKeys須含'name'、'type'方能保留之(白名單外之鍵由wsemi丟棄)
-未給或不合契約者(非函數或無brief)改用本模組之預設出口(wsemi之getDiag，console只輸出固定標籤與摘要，不輸出細節)；寫檔失敗只記錄、不拋錯</p>
+未給或不合契約者(非函數或無brief)改用本模組之預設出口(wsemi之getDiag，console只輸出固定標籤與摘要，不輸出細節)</p>
+<p>寫入模型檔之外來文字(表名、欄名)一律轉為字串字面值(js)或先建物件再序列化(json)，不以字串拼接組出程式碼，表名與欄名含引號、反斜線、換行、U+2028、U+2029等字元亦只是資料(第1204項, R29)；
+型別名須為sequelize之DataTypes之鍵(如STRING、INTEGER、'DOUBLE PRECISION'；不接受STRING(100)、DataTypes.STRING等帶引數或帶前綴之寫法)，表名須可作為檔名(wsemi之isFileName，且不含孤立代理碼元)；
+有任一不合者整批同步throw固定詞彙(invalid type: not a sequelize DataTypes name、invalid table name: not usable as a file name，不回顯名稱與型別名，以筆數與首個序號定位，含no model file written)，先於建立資料夾與寫出任何檔案</p>
+<p>全部模型檔之內容先組好再寫出：建立資料夾失敗同步throw invalid fd: can not create the folder(不寫任何檔)；某檔寫出失敗則先經diag記錄(save file catch)，再同步throw can not write model file (file 第幾個 of 共幾個, 其前已寫出幾個)，
+已寫出者不回復、其後之表不寫(前版只記錄而繼續，呼叫端無從得知)；訊息不含路徑與系統錯誤原文</p>
 <p>fd、tabs、tabs內之欄位型別與opt不可讀(已撤銷之Proxy、Symbol.toStringTag或ownKeys陷阱拋錯之物件，或成員為存取器而拋錯者)時，於建立資料夾與寫出任何檔案之前同步throw固定詞彙invalid fd、invalid tabs、invalid opt、invalid opt.type: must be a readable value(不含原例外文字；第557項, R23)，
 不被當成未給而寫入預設資料夾，亦不把不可讀之值當型別字串寫入models檔；可讀而型別不符者照既有行為</p></li></ul></dd>
     
@@ -1161,7 +1166,7 @@ $eq $ne $gt $gte $lt $lte(純量)、$in $nin(純量陣列)、$and $or(條件物�
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="genModelsByTabs.mjs.html">genModelsByTabs.mjs</a>, <a href="genModelsByTabs.mjs.html#line174">line 174</a>
+        <a href="genModelsByTabs.mjs.html">genModelsByTabs.mjs</a>, <a href="genModelsByTabs.mjs.html#line186">line 186</a>
     </li></ul></dd>
     
 
@@ -1527,7 +1532,7 @@ $eq $ne $gt $gte $lt $lte(純量)、$in $nin(純量陣列)、$and $or(條件物�
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="cvFind.mjs.html">cvFind.mjs</a>, <a href="cvFind.mjs.html#line359">line 359</a>
+        <a href="cvFind.mjs.html">cvFind.mjs</a>, <a href="cvFind.mjs.html#line363">line 363</a>
     </li></ul></dd>
     
 
@@ -1709,7 +1714,7 @@ $eq $ne $gt $gte $lt $lte(純量)、$in $nin(純量陣列)、$and $or(條件物�
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="cvFind.mjs.html">cvFind.mjs</a>, <a href="cvFind.mjs.html#line691">line 691</a>
+        <a href="cvFind.mjs.html">cvFind.mjs</a>, <a href="cvFind.mjs.html#line695">line 695</a>
     </li></ul></dd>
     
 
@@ -1895,7 +1900,7 @@ $eq $ne $gt $gte $lt $lte(純量)、$in $nin(純量陣列)、$and $or(條件物�
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="importModels.mjs.html">importModels.mjs</a>, <a href="importModels.mjs.html#line114">line 114</a>
+        <a href="importModels.mjs.html">importModels.mjs</a>, <a href="importModels.mjs.html#line121">line 121</a>
     </li></ul></dd>
     
 
@@ -2291,7 +2296,7 @@ $eq $ne $gt $gte $lt $lte(純量)、$in $nin(純量陣列)、$and $or(條件物�
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="cvFind.mjs.html">cvFind.mjs</a>, <a href="cvFind.mjs.html#line541">line 541</a>
+        <a href="cvFind.mjs.html">cvFind.mjs</a>, <a href="cvFind.mjs.html#line545">line 545</a>
     </li></ul></dd>
     
 
@@ -2452,7 +2457,7 @@ $eq $ne $gt $gte $lt $lte(純量)、$in $nin(純量陣列)、$and $or(條件物�
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="cvFind.mjs.html">cvFind.mjs</a>, <a href="cvFind.mjs.html#line713">line 713</a>
+        <a href="cvFind.mjs.html">cvFind.mjs</a>, <a href="cvFind.mjs.html#line717">line 717</a>
     </li></ul></dd>
     
 
@@ -2647,7 +2652,7 @@ DECIMAL主鍵欄之值小數位多於scale者寫入時會被四捨五入而改�
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="cvFind.mjs.html">cvFind.mjs</a>, <a href="cvFind.mjs.html#line792">line 792</a>
+        <a href="cvFind.mjs.html">cvFind.mjs</a>, <a href="cvFind.mjs.html#line796">line 796</a>
     </li></ul></dd>
     
 
@@ -2906,7 +2911,7 @@ Date、epoch與帶時區之ISO字串先得瞬間, 再取其於主機時區之本
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="cvFind.mjs.html">cvFind.mjs</a>, <a href="cvFind.mjs.html#line236">line 236</a>
+        <a href="cvFind.mjs.html">cvFind.mjs</a>, <a href="cvFind.mjs.html#line240">line 240</a>
     </li></ul></dd>
     
 
@@ -3072,7 +3077,7 @@ Date、epoch與帶時區之ISO字串先得瞬間, 再取其於主機時區之本
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Tue Dec 15 2026 11:56:22 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Tue Dec 15 2026 16:03:59 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>

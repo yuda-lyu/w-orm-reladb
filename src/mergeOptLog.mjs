@@ -1,3 +1,7 @@
+import isbol from 'wsemi/src/isbol.mjs'
+import isfun from 'wsemi/src/isfun.mjs'
+
+
 function mergeOptLog(base, opt) {
     //診斷設定之快照{ logging, logDetail, funLog }: 以opt覆寫base, 回傳新快照(不改動base); 回傳之快照可直接作為wsemi之getDiag的opt
     //用於建構時(base為預設{ logging, logDetail: false, funLog: null }, opt為使用端之opt)與單次呼叫(如genModelsByDB的option覆寫建構時之快照)
@@ -7,7 +11,7 @@ function mergeOptLog(base, opt) {
     for (let k of ['logging', 'logDetail']) {
         try {
             let v = opt[k]
-            if (typeof v === 'boolean') {
+            if (isbol(v)) {
                 r[k] = v
             }
         }
@@ -17,7 +21,7 @@ function mergeOptLog(base, opt) {
     }
     try {
         let f = opt.funLog
-        if (typeof f === 'function') {
+        if (isfun(f)) {
             r.funLog = f
         }
     }

@@ -3,6 +3,10 @@ import get from 'lodash-es/get.js'
 import cvOrmFind from 'wsemi/src/cvOrmFind.mjs'
 import chkOrmStr from 'wsemi/src/chkOrmStr.mjs'
 import chkOrmData from 'wsemi/src/chkOrmData.mjs'
+import isestr from 'wsemi/src/isestr.mjs'
+import isstr from 'wsemi/src/isstr.mjs'
+import isfun from 'wsemi/src/isfun.mjs'
+import isobj from 'wsemi/src/isobj.mjs'
 import isday from 'wsemi/src/isday.mjs'
 import istime from 'wsemi/src/istime.mjs'
 import istimems from 'wsemi/src/istimems.mjs'
@@ -113,7 +117,7 @@ let reIsoNoTz = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d+
 function hostTimeZone() {
     try {
         let z = Intl.DateTimeFormat().resolvedOptions().timeZone
-        return typeof z === 'string' && z !== '' ? z : null
+        return isestr(z) ? z : null
     }
     catch (err) {
         return null
@@ -551,7 +555,7 @@ function inDateRange(ms) {
  * @ignore
  */
 function getDateOnlySanitizer(type) {
-    let t = type && typeof type._sanitize === 'function' ? type : DT.DATEONLY.prototype
+    let t = type && isfun(type._sanitize) ? type : DT.DATEONLY.prototype
     return (v) => t._sanitize(v, {})
 }
 
@@ -712,7 +716,7 @@ function getColScale(attrs, field) {
  */
 function isKindOk(v, kind, scale = null) {
     if (kind === 'str') {
-        return typeof v === 'string'
+        return isstr(v)
     }
     if (kind === 'int' || kind === 'num') {
         if (typeof v === 'number') {
@@ -915,7 +919,7 @@ function isOwnPk(v, pk) {
  */
 function shadowPk(v, pk) {
     try {
-        if (v === null || typeof v !== 'object' || Array.isArray(v) || Object.prototype.toString.call(v) !== '[object Object]') {
+        if (!isobj(v)) {
             return v
         }
         return Object.create(v, { [pk]: { value: undefined, enumerable: false } })
@@ -1021,7 +1025,7 @@ function chkScalar(v, path, kind = 'any', scale = null, pk = false, dateNoTz = u
     }
     if (typeof v === 'number') {
         if (!Number.isFinite(v)) {
-            err(`number must be finite, got [${v}]`, path)
+            err('number must be finite', path)
         }
     }
     else if (v instanceof Date) {
@@ -1030,20 +1034,20 @@ function chkScalar(v, path, kind = 'any', scale = null, pk = false, dateNoTz = u
         }
     }
     else if (typeof v !== 'string' && typeof v !== 'boolean') {
-        err(`value must be a string, finite number, boolean, Date or null, got [${Object.prototype.toString.call(v)}]`, path)
+        err('value must be a string, finite number, boolean, Date or null', path)
     }
     if (pk && (kind === 'str' || kind === 'int' || kind === 'num')) {
         let r = normPk(v, kind, scale)
         if (r.kind === 'ok') {
             return r.v
         }
-        err(`value [${String(v)}] does not match column type [${kind}]${scale !== null ? ` with scale [${scale}]` : ''}`, path)
+        err(`value does not match column type [${kind}]${scale !== null ? ` with scale [${scale}]` : ''}`, path)
     }
     if (kind === 'date' && dateNoTz === 'floating') {
         //浮動時間(R14): 所有形式皆換算為牆上時間分量再以UTC分量建構(見toFloating), 與主機時區之UTC偏移無關; 不符者拒收
         let t = toFloating(v)
         if (t === null) {
-            err(`value [${String(v)}] does not match column type [${kind}]`, path)
+            err(`value does not match column type [${kind}]`, path)
         }
         return t
     }
@@ -1055,7 +1059,7 @@ function chkScalar(v, path, kind = 'any', scale = null, pk = false, dateNoTz = u
         }
     }
     if (!isKindOk(v, kind, scale)) {
-        err(`value [${String(v)}] does not match column type [${kind}]${scale !== null ? ` with scale [${scale}]` : ''}`, path)
+        err(`value does not match column type [${kind}]${scale !== null ? ` with scale [${scale}]` : ''}`, path)
     }
     if (kind === 'date' && !(v instanceof Date)) {
         //通過檢核之字串與epoch一律轉為Date送出: sequelize只在鍵為屬性名或欄名完全相符時依欄型序列化值, 大小寫變體鍵會原樣送出字串與epoch,
@@ -1257,7 +1261,7 @@ function cvFind(find, ctx) {
 
     //check, ctx.dateNoTz須為undefined、'local'或'floating', 其餘值(含拼錯、大小寫不同)拋錯, 不靜默忽略
     if (ctx && ctx.dateNoTz !== undefined && ctx.dateNoTz !== 'local' && ctx.dateNoTz !== 'floating') {
-        throw ownErr(`invalid ctx: dateNoTz must be 'local', 'floating' or undefined, got [${String(ctx.dateNoTz)}]`)
+        throw ownErr('invalid ctx: dateNoTz must be \'local\', \'floating\' or undefined')
     }
 
     //step1, 形狀檢核(R11), 其後一律只使用複本

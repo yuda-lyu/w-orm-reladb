@@ -6,7 +6,14 @@ import each from 'lodash-es/each.js'
 import get from 'lodash-es/get.js'
 import isBoolean from 'lodash-es/isBoolean.js'
 import genPm from 'wsemi/src/genPm.mjs'
+import isobj from 'wsemi/src/isobj.mjs'
 import requireModel from './requireModel.js'
+import isModelFileName from './isModelFileName.mjs'
+import { ownErr } from './ownErr.mjs'
+
+
+//MSG_NAME, 資料表名稱不可作為檔名(含路徑分隔字元、為.或..、含NUL、孤立代理字元等)之固定詞彙(第1204項RD3; 不回顯名稱): 此時不解析路徑、不載入任何檔案
+const MSG_NAME = 'invalid model name: not usable as a file name, no model file loaded'
 
 
 //匯入資料表設定檔(models)
@@ -47,7 +54,7 @@ function patchIdPk(attrs) {
     let id = attrs.id
 
     //idNew, id可為欄位設定物件或直接為型別
-    let idNew = Object.prototype.toString.call(id) === '[object Object]' && get(id, 'type') !== undefined
+    let idNew = isobj(id) && get(id, 'type') !== undefined
         ? { ...id, primaryKey: true }
         : { type: id, primaryKey: true }
 
@@ -128,6 +135,12 @@ async function importModels(fdModels, sequelize, name, opt = {}) {
     //pm
     let pm = genPm()
 
+    //name, 資料表名稱須為可作為檔名之字串(同genModelsByTabs寫出models檔之判定), 否則不組路徑、不載入任何檔案(名稱為../x等者會載入models資料夾外之檔案並執行其內容)
+    if (!isModelFileName(name)) {
+        pm.reject(ownErr(MSG_NAME))
+        return pm
+    }
+
     //file
     let file = `${name}.${type}`
 
@@ -166,7 +179,8 @@ async function importModels(fdModels, sequelize, name, opt = {}) {
     //models
     let models = {}
     try {
-        models[model.name] = model
+        //以定義自有屬性之方式設值: 名稱為'__proto__'時賦值會設定原型而非自有屬性, 該model即不在回傳物件之鍵與值中(第1204項外審)
+        Object.defineProperty(models, model.name, { value: model, writable: true, enumerable: true, configurable: true })
     }
     catch (err) {
         pm.reject(err)

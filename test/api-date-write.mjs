@@ -225,8 +225,9 @@ export function defineDateWriteSuites(label, getOpt) {
                 for (let fn of ['select', 'delAll']) {
                     let r = await settle(w[fn](find, cs)) //帶instance(同本套組其他呼叫; 同一w之無instance呼叫會關閉共用之sequelize)
                     assert.ok(r.err !== undefined, `${fn} ${JSON.stringify(find)} 應reject`)
-                    assert.ok(msgOf(r.err).startsWith('invalid find: value [2024-02-29'), msgOf(r.err))
-                    assert.ok(msgOf(r.err).indexOf('does not match column type [date]') >= 0, msgOf(r.err))
+                    //第1204項RD6: 訊息不回顯條件值(只有欄位種類與路徑), 故以固定詞彙與路徑斷言, 並斷言不含值
+                    assert.ok(msgOf(r.err).startsWith('invalid find: value does not match column type [date] at [find.d'), msgOf(r.err))
+                    assert.ok(msgOf(r.err).indexOf('2024-02-29') < 0, msgOf(r.err))
                 }
             }
             assert.deepStrictEqual(await dump(), before)

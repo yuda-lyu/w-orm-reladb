@@ -1,0 +1,21 @@
+{
+    "tabs": {
+        "users 使用者": {
+            "id": {
+                "type": "STRING",
+                "pk": true
+            },
+            "name": "TEXT",
+            "value": "DOUBLE",
+            "a b": "INTEGER",
+            "o'k": "DATE"
+        },
+        "empty1": {}
+    },
+    "gold": {
+        "empty1.js": "module.exports = function(sequelize, DataTypes) {\n    return sequelize.define('empty1', {}, {\n        tableName: 'empty1'\n    });\n};\n    ",
+        "empty1.json": "{\n    table: 'empty1',\n    fields: {},\n    options: {\n        tableName: 'empty1',\n    },\n}",
+        "users 使用者.js": "module.exports = function(sequelize, DataTypes) {\n    return sequelize.define('users 使用者', {\n    \"id\": {\n        \"type\": DataTypes.STRING,\n        \"primaryKey\": true,\n        \"allowNull\": false,\n        \"autoIncrement\": false,\n        \"comment\": null\n    },\n    \"name\": {\n        \"type\": DataTypes.TEXT,\n        \"primaryKey\": false,\n        \"allowNull\": true,\n        \"autoIncrement\": false,\n        \"comment\": null\n    },\n    \"value\": {\n        \"type\": DataTypes.DOUBLE,\n        \"primaryKey\": false,\n        \"allowNull\": true,\n        \"autoIncrement\": false,\n        \"comment\": null\n    },\n    \"a b\": {\n        \"type\": DataTypes.INTEGER,\n        \"primaryKey\": false,\n        \"allowNull\": true,\n        \"autoIncrement\": false,\n        \"comment\": null\n    },\n    \"o'k\": {\n        \"type\": DataTypes.DATE,\n        \"primaryKey\": false,\n        \"allowNull\": true,\n        \"autoIncrement\": false,\n        \"comment\": null\n    }\n}, {\n        tableName: 'users 使用者'\n    });\n};\n    ",
+        "users 使用者.json": "{\n    table: 'users 使用者',\n    fields: {\n        id: {\n            type: 'DataTypes.STRING',\n            primaryKey: true,\n            allowNull: false,\n            autoIncrement: false,\n            comment: null,\n        },\n        name: {\n            type: 'DataTypes.TEXT',\n            primaryKey: false,\n            allowNull: true,\n            autoIncrement: false,\n            comment: null,\n        },\n        value: {\n            type: 'DataTypes.DOUBLE',\n            primaryKey: false,\n            allowNull: true,\n            autoIncrement: false,\n            comment: null,\n        },\n        'a b': {\n            type: 'DataTypes.INTEGER',\n            primaryKey: false,\n            allowNull: true,\n            autoIncrement: false,\n            comment: null,\n        },\n        \"o'k\": {\n            type: 'DataTypes.DATE',\n            primaryKey: false,\n            allowNull: true,\n            autoIncrement: false,\n            comment: null,\n        },\n    },\n    options: {\n        tableName: 'users 使用者',\n    },\n}"
+    }
+}

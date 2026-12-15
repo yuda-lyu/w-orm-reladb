@@ -182,6 +182,13 @@ describe('genModelsByTabs: fd、tabs、opt與欄位型別之可讀性(R23)', fun
             assert.throws(() => genModelsByTabs(`${dir}/gm-field-${vn}`, { [name]: { f1: f() } }), (err) => msgOf(err) === FIX('tabs'))
             assert.strictEqual(fs.existsSync(`${dir}/gm-field-${vn}/${name}.js`), false, '失敗不產生該表之檔案')
         })
+
+        it(`tabs之欄位型別描述物件之type為${vn}: 同樣throw invalid tabs(不報為型別名無效), 不產生任何檔案`, function() {
+            //R23.1, 第1204項外審: 描述物件({ type, pk })內之型別值亦須可讀, 與型別值直接給於欄位者一致(前版此路徑之模板內插會拋出原生TypeError)
+            assert.throws(() => genModelsByTabs(`${dir}/gm-desc-${vn}`, { [name]: { f1: { type: f(), pk: true } } }), (err) => msgOf(err) === FIX('tabs'))
+            assert.strictEqual(fs.existsSync(`${dir}/gm-desc-${vn}/${name}.js`), false, '失敗不產生該表之檔案')
+            assert.strictEqual(fs.existsSync(`${dir}/gm-desc-${vn}`), false, '失敗不建立資料夾')
+        })
     }
 
     it('tabs為可讀而型別不符之值(5、null、undefined、空物件、空陣列): 照既有行為不throw、不產生檔案', function() {
@@ -339,15 +346,18 @@ describe('站點盤點(原始碼掃描, R22、R23)', function() {
     let gmt = read('./src/genModelsByTabs.mjs')
     let count = (s, re) => (s.match(re) || []).length
 
-    it('建構: 10個以判斷函數判定呼叫端值之站點(7個isestr、3個isbol)皆經readOpt讀取, 且於判為無效之分支內探針(chkOptReadable)', function() {
-        let re = /if \(!(isestr|isbol)\(readOpt\(opt, '(\w+)'\)\)\) \{\n\s+chkOptReadable\(opt, '(\w+)'\)/g
-        let hits = [...src.matchAll(re)].map((m) => [m[1], m[2], m[3]])
-        assert.deepStrictEqual(hits.map((v) => v[1]), hits.map((v) => v[2]), '探針之成員名須與判斷之成員名一致')
+    it('建構: 10個以判斷函數判定呼叫端值之站點(7個isestr、3個isbol)皆經pickOpt(單一出口: readOpt讀取該鍵恰一次, 判為無效後才以chkReadable探針; 第1204項V9/V11)', function() {
+        let re = /opt\.(\w+) = pickOpt\(optIn, '(\w+)', (isestr|isbol), /g
+        let hits = [...src.matchAll(re)].map((m) => [m[3], m[1], m[2]])
+        assert.deepStrictEqual(hits.map((v) => v[1]), hits.map((v) => v[2]), '賦值之成員名須與讀取之成員名一致')
         assert.deepStrictEqual(hits.map((v) => v[1]).sort(), [...STR_MEMBERS, ...BOL_MEMBERS].sort())
         assert.strictEqual(hits.filter((v) => v[0] === 'isestr').length, 7)
         assert.strictEqual(hits.filter((v) => v[0] === 'isbol').length, 3)
-        assert.strictEqual(count(src, /\bis(?:estr|bol)\(opt\./g), 0, '建構段不得再以opt.<成員>直接餵判斷函數(須經readOpt)')
-        assert.strictEqual(count(src, /readOpt\(opt, 'logging'\)/g), 1, 'opt.logging之讀取亦經readOpt')
+        assert.strictEqual(count(src, /\bis(?:estr|bol)\(opt\./g), 0, '建構段不得再以opt.<成員>直接餵判斷函數(須經pickOpt)')
+        assert.strictEqual(count(src, /\bis(?:estr|bol)\(readOpt\(/g), 0, '建構段不得再於判斷處與探針處各讀取一次(讀兩次: 存取器之副作用與前後不一致)')
+        assert.strictEqual(count(src, /readOpt\(optIn, 'logging'\)/g), 1, 'opt.logging之讀取亦經readOpt(讀optIn, 不讀快照)')
+        //pickOpt之本體: 單一出口, readOpt讀取一次, 有效即回, 無效才探針(探針讀已取得之值v, 不再讀optIn)
+        assert.ok(/let pickOpt = \(optIn, k, isOk, def\) => \{\n\s+let v = readOpt\(optIn, k\)\n\s+if \(isOk\(v\)\) \{\n\s+return v\n\s+\}\n\s+if \(chkReadable\(v\) !== ''\) \{\n\s+throw new Error\(getUnreadableMsg\(`opt\.\$\{k\}`\)\)\n\s+\}\n\s+return def\n\}/.test(src), 'pickOpt之本體')
     })
 
     it('寫入入口: 4個iseobj/isearr判為無效之分支內先探針(isUnreadableData), insert另含returnList之讀取', function() {
@@ -369,7 +379,7 @@ describe('站點盤點(原始碼掃描, R22、R23)', function() {
     })
 
     it('chkReadable呼叫之全集(探針唯一出處為wsemi, 不自寫探針)', function() {
-        assert.strictEqual(count(src, /\bchkReadable\(/g), 6, 'WOrmReladb.mjs: readOpt、chkOptReadable、getOpt、isUnreadableData(2)、selectByPk')
+        assert.strictEqual(count(src, /\bchkReadable\(/g), 6, 'WOrmReladb.mjs: readOpt、pickOpt、getOpt、isUnreadableData(2)、selectByPk')
         assert.strictEqual(count(cv, /\bchkReadable\(/g), 0, 'cvFind.mjs: normPk不讀取物件、chkWf之strictPk於讀取處捕捉存取器拋錯, 不需探針')
         assert.strictEqual(count(gmt, /\bchkReadable\(/g), 1, 'genModelsByTabs.mjs: assertReadable')
         for (let s of [src, gmt]) {
