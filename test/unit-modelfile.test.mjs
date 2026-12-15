@@ -69,12 +69,12 @@ let EXPECT_FIELD = (dt, pk = false) => ({ type: { dt }, primaryKey: pk, allowNul
 describe('unit-modelfile', function() {
 
     before(function() {
-        fs.rmSync(BASE, { recursive: true, force: true })
+        fs.rmSync(BASE, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
         fs.mkdirSync(BASE, { recursive: true })
     })
 
     after(function() {
-        fs.rmSync(BASE, { recursive: true, force: true })
+        fs.rmSync(BASE, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
     })
 
 

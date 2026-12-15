@@ -227,7 +227,7 @@ describe('sqlite-open', function() {
 
     before(async function() {
         this.timeout(175000)
-        fs.rmSync(root, { recursive: true, force: true })
+        fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
         addShapes()
 
         let tasks = []
@@ -278,7 +278,7 @@ describe('sqlite-open', function() {
             }
             catch (err) {}
         }
-        fs.rmSync(root, { recursive: true, force: true })
+        fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
         try {
             fs.rmdirSync('./test/_tmp') //僅在空資料夾時移除
         }

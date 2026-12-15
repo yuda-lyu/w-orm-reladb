@@ -69,14 +69,14 @@ let hasUsers = (fd) => fs.existsSync(`${fd}/users.js`)
 
 
 let rmFd = (fd) => {
-    fs.rmSync(fd, { recursive: true, force: true })
+    fs.rmSync(fd, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
 }
 
 
 describe('api-gendb-option', function() {
 
     before(async function() {
-        fs.rmSync(dir, { recursive: true, force: true })
+        fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
         fs.mkdirSync(dir, { recursive: true })
         //建立含users表之sqlite(models取專案之./models/users.js)
         await wo({ ...getOpt(), fdModels: './models' }).createStorage()
@@ -94,7 +94,7 @@ describe('api-gendb-option', function() {
     })
 
     after(function() {
-        fs.rmSync(dir, { recursive: true, force: true })
+        fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
         try {
             fs.rmdirSync('./test/_tmp') //僅在空資料夾時移除
         }

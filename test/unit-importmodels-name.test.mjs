@@ -42,7 +42,7 @@ let bad = [
 describe('unit-importmodels-name', function() {
 
     before(function() {
-        fs.rmSync(BASE, { recursive: true, force: true })
+        fs.rmSync(BASE, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
         fs.mkdirSync(FD, { recursive: true })
         //夾外之檔(位於models之上一層): 被載入即現形
         fs.writeFileSync(`${BASE}/evil_rd3.js`, modelJs('evil_rd3', '__RD3'), 'utf8')
@@ -59,7 +59,7 @@ describe('unit-importmodels-name', function() {
     })
 
     after(function() {
-        fs.rmSync(BASE, { recursive: true, force: true })
+        fs.rmSync(BASE, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
     })
 
 
@@ -132,7 +132,7 @@ describe('unit-importmodels-name', function() {
     })
 
 
-    describe('S5 id欄位未設主鍵者補主鍵(patchIdPk; OR16 以wsemi之isobj判id是否為欄位設定物件)', function() {
+    describe('S5 id欄位未設主鍵者補主鍵(patchPk; OR16 以wsemi之isobj判id是否為欄位設定物件)', function() {
         //規格: id為含type之欄位設定物件時保留其設定並補primaryKey; id直接為型別(函式或型別實例, 無type鍵)時包為{type, primaryKey: true}
         let cases = [
             ['欄位設定物件(含type與autoIncrement)', 'id: { type: DataTypes.INTEGER, autoIncrement: true }', (a) => {
@@ -190,6 +190,58 @@ describe('unit-importmodels-name', function() {
             finally {
                 await sq.close()
             }
+        })
+    })
+
+
+    describe('S6 opt.pk(預設id): model完全沒有主鍵設定而有該欄者, 於記憶體內補為主鍵, 不寫檔', function() {
+        //規格: 只補opt.pk所指之欄; 已有任一主鍵設定、或無該欄者不改動; model檔之內容與修改時間不變
+        //      [js欄位, json欄位, pk, 預期主鍵]
+        let cases = [
+            ['uid未標主鍵而另有非主鍵欄id', ['id', 'uid'], [], 'uid', ['uid']],
+            ['未給pk: 取id', ['id', 'uid'], [], undefined, ['id']],
+            ['pk非有效字串: 取id', ['id', 'uid'], [], '', ['id']],
+            ['已有主鍵id而pk為uid: 不改動', ['id', 'uid'], ['id'], 'uid', ['id']],
+            ['pk欄在後而較前之欄已標主鍵: 不成為複合主鍵', ['code', 'uid'], ['code'], 'uid', ['code']],
+        ]
+        for (let type of ['js', 'json']) {
+            for (let [i, [label, cols, pks, pk, exp]] of cases.entries()) {
+                it(`${type}: ${label}`, async function() {
+                    let nm = `optpk_${type}${i}`
+                    let fp = `${FD}/${nm}.${type}`
+                    let body = (t) => cols.map((c) => `'${c}': { type: ${t}${pks.includes(c) ? ', primaryKey: true' : ''} }`).join(', ')
+                    fs.writeFileSync(fp, type === 'js'
+                        ? `module.exports = function(sequelize, DataTypes) {\n    return sequelize.define('${nm}', { ${body('DataTypes.STRING')} }, { tableName: '${nm}' })\n}\n`
+                        : `{ table: '${nm}', fields: { ${body('\'DataTypes.STRING\'')} }, options: { tableName: '${nm}' } }`, 'utf8')
+                    let c0 = fs.readFileSync(fp, 'utf8')
+                    let t0 = fs.statSync(fp).mtimeMs
+                    let sq = mkSq()
+                    try {
+                        let ms = await importModels(FD, sq, nm, { type, pk })
+                        assert.deepStrictEqual(ms[nm].primaryKeyAttributes, exp)
+                        assert.deepStrictEqual(Object.keys(ms[nm].rawAttributes), cols, '欄位與其順序不變')
+                        assert.strictEqual(fs.readFileSync(fp, 'utf8'), c0)
+                        assert.strictEqual(fs.statSync(fp).mtimeMs, t0)
+                        assert.deepStrictEqual(fs.readdirSync(FD).filter((v) => v.endsWith('.tmp')), [], '不得留下暫存檔')
+                    }
+                    finally {
+                        await sq.close()
+                    }
+                })
+            }
+        }
+
+        it('經WOrmReladb(opt.pk): model無id欄亦無主鍵設定, 以opt.pk為主鍵而可存取, 不自行加上資料表所無之id欄', async function() {
+            let nm = 'optpk_wo'
+            fs.writeFileSync(`${FD}/${nm}.js`, `module.exports = function(sequelize, DataTypes) {\n    return sequelize.define('${nm}', { uid: { type: DataTypes.STRING }, v: { type: DataTypes.TEXT } }, { tableName: '${nm}' })\n}\n`, 'utf8')
+            let w = wo({ url: 'sqlite://u:p@:', db: 'worm', cl: nm, fdModels: FD, storage: `${BASE}/optpk.sqlite`, modelType: 'js', pk: 'uid' })
+            await w.createStorage()
+            await w.insert([{ uid: 'a', v: '1' }, { uid: 'b', v: '2' }])
+            let rs = await w.select({})
+            assert.deepStrictEqual(rs.sort((a, b) => a.uid < b.uid ? -1 : 1), [{ uid: 'a', v: '1' }, { uid: 'b', v: '2' }])
+            assert.deepStrictEqual(await w.selectByPk('b'), { uid: 'b', v: '2' })
+            let r = await w.insert([{ uid: 'a', v: '9' }])
+            assert.strictEqual(r.nInserted, 0, '同主鍵不得重複寫入')
         })
     })
 

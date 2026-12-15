@@ -46,11 +46,11 @@ let mk = (storage, kind = 'sqlite', extra = {}) => {
 describe('opt.storage 建構時拒收(unit)', function() {
 
     before(function() {
-        fs.rmSync(root, { recursive: true, force: true })
+        fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
     })
 
     after(function() {
-        fs.rmSync(root, { recursive: true, force: true })
+        fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
         try {
             fs.rmdirSync('./test/_tmp') //僅在空資料夾時移除
         }

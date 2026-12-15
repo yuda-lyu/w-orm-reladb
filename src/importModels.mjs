@@ -1,11 +1,11 @@
 import fs from 'fs'
 import path from 'path'
 import JSON5 from 'json5'
-import Sequelize from 'sequelize'
 import each from 'lodash-es/each.js'
 import get from 'lodash-es/get.js'
 import isBoolean from 'lodash-es/isBoolean.js'
 import genPm from 'wsemi/src/genPm.mjs'
+import isestr from 'wsemi/src/isestr.mjs'
 import isobj from 'wsemi/src/isobj.mjs'
 import requireModel from './requireModel.js'
 import isModelFileName from './isModelFileName.mjs'
@@ -18,29 +18,34 @@ const MSG_NAME = 'invalid model name: not usable as a file name, no model file l
 
 //匯入資料表設定檔(models)
 //
+//本模組為系列內匯入model檔之單一實作: w-orm-mdb亦深層引用之(以opt.pk給其主鍵欄名), 勿改簽章或路徑
+//
 //model內之id欄位須為主鍵, 否則sequelize拒絕匯入(model.js: A column called 'id' was added ... but not marked with 'primaryKey: true')
 //原版以modifyModel於[每一次]匯入時無條件重寫呼叫端之model原始檔(逐行trim、刪空行並改為LF)以補上主鍵設定,
 //而本套件每次操作(含select、selectByPk)皆匯入一次, 故讀取函數亦改變可被觀察之狀態(規格T9),
 //且多行程併發時一方正截斷檔案而另一方讀取, 即讀到空內容並寫回空檔而[永久損毀](已實機重現: 4行程併發, 4/4輪model檔被截為0位元組)
 //
 //本版改於記憶體內補上主鍵設定, 一律不寫model檔:
-//  js格式於呼叫model之定義函數期間暫時包裝sequelize.define, 於定義前補上id之primaryKey
+//  js格式於呼叫model之定義函數期間暫時包裝sequelize.define, 於定義前補上主鍵欄(opt.pk, 預設id)之primaryKey
 //  json格式於解析後、define前補上
+//
+//型別(DataTypes)一律取自傳入之sequelize實例所屬之類別, 不另引入sequelize: 呼叫端與本套件各裝一份sequelize時, model之型別須與其實例同源
 
 
 /**
- * 令欄位定義之id為主鍵, 不改動傳入之物件
- * 註: 僅於model完全沒有主鍵設定而有id欄時補上(sequelize於此情形拒絕匯入);
- * model已有其他主鍵時不改動, 否則成為(既有主鍵, id)之複合主鍵而使主鍵去重失效(原版modifyModel有此缺陷)
+ * 令欄位定義之主鍵欄(pk)為主鍵, 不改動傳入之物件
+ * 註: 僅於model完全沒有主鍵設定而有該欄時補上(有id欄而無任何主鍵者sequelize拒絕匯入; 無id欄而無任何主鍵者sequelize自行加上名為id之自增欄, 而資料表並無該欄);
+ * model已有其他主鍵時不改動, 否則成為(既有主鍵, pk)之複合主鍵而使主鍵去重失效(原版modifyModel有此缺陷)
  *
  * @ignore
  * @param {Object} attrs 輸入欄位定義物件
+ * @param {String} pk 輸入主鍵欄名字串
  * @returns {Object} 回傳欄位定義物件
  */
-function patchIdPk(attrs) {
+function patchPk(attrs, pk) {
 
     //check
-    if (!attrs || !Object.prototype.hasOwnProperty.call(attrs, 'id')) {
+    if (!attrs || !Object.prototype.hasOwnProperty.call(attrs, pk)) {
         return attrs
     }
 
@@ -50,15 +55,19 @@ function patchIdPk(attrs) {
         return attrs
     }
 
-    //id
-    let id = attrs.id
+    //col
+    let col = attrs[pk]
 
-    //idNew, id可為欄位設定物件或直接為型別
-    let idNew = isobj(id) && get(id, 'type') !== undefined
-        ? { ...id, primaryKey: true }
-        : { type: id, primaryKey: true }
+    //colNew, 欄可為欄位設定物件或直接為型別
+    let colNew = isobj(col) && get(col, 'type') !== undefined
+        ? { ...col, primaryKey: true }
+        : { type: col, primaryKey: true }
 
-    return { ...attrs, id: idNew }
+    //r, 以定義自有屬性之方式設值: 欄名為'__proto__'時賦值會設定原型(鍵已存在, 故欄位順序不變)
+    let r = { ...attrs }
+    Object.defineProperty(r, pk, { value: colNew, writable: true, enumerable: true, configurable: true })
+
+    return r
 }
 
 
@@ -68,13 +77,13 @@ function patchIdPk(attrs) {
  *
  * @ignore
  */
-function readJsModel(fn, sequelize) {
+function readJsModel(fn, sequelize, pk) {
     let define = sequelize.define
     sequelize.define = function(name, attrs, options) {
-        return define.call(sequelize, name, patchIdPk(attrs), options)
+        return define.call(sequelize, name, patchPk(attrs, pk), options)
     }
     try {
-        return requireModel(fn, sequelize, Sequelize.DataTypes)
+        return requireModel(fn, sequelize, sequelize.constructor.DataTypes)
     }
     finally {
         delete sequelize.define
@@ -87,7 +96,7 @@ function readJsModel(fn, sequelize) {
  *
  * @ignore
  */
-function readJsonModel(fn, sequelize) {
+function readJsonModel(fn, sequelize, pk) {
 
     //s
     let j = fs.readFileSync(fn, 'utf8')
@@ -95,11 +104,11 @@ function readJsonModel(fn, sequelize) {
 
     //抽換DataTypes, 例如將'DataTypes.TEXT'改為DataTypes.TEXT
     each(s.fields, (v) => {
-        v.type = get(Sequelize, v.type, null)
+        v.type = get(sequelize.constructor, v.type, null)
     })
 
-    //model, 使用define產生model, 定義前於記憶體內補上id之主鍵設定
-    let model = sequelize.define(s.table, patchIdPk(s.fields), s.options)
+    //model, 使用define產生model, 定義前於記憶體內補上主鍵欄之主鍵設定
+    let model = sequelize.define(s.table, patchPk(s.fields, pk), s.options)
 
     return model
 }
@@ -108,7 +117,7 @@ function readJsonModel(fn, sequelize) {
 /**
  * 匯入資料表設定檔
  *
- * 註: 不寫入model檔, id之主鍵設定於記憶體內補上
+ * 註: 不寫入model檔, 主鍵欄(opt.pk)之主鍵設定於記憶體內補上
  *
  * @param {String} fdModels 輸入models所在資料夾字串
  * @param {Object} sequelize 輸入sequelize實例
@@ -116,6 +125,7 @@ function readJsonModel(fn, sequelize) {
  * @param {Object} [opt={}] 輸入設定物件
  * @param {String} [opt.type='js'] 輸入資料表設定檔類型字串，可有'js'、'json'
  * @param {Boolean} [opt.sync=false] 輸入是否將models資料同步至資料庫
+ * @param {String} [opt.pk='id'] 輸入主鍵欄名字串，僅於model完全沒有主鍵設定而有該欄時補為主鍵
  * @returns {Promise} 回傳Promise，resolve回傳models物件，reject回傳錯誤訊息
  */
 async function importModels(fdModels, sequelize, name, opt = {}) {
@@ -130,6 +140,12 @@ async function importModels(fdModels, sequelize, name, opt = {}) {
     let sync = get(opt, 'sync')
     if (!isBoolean(sync)) {
         sync = false
+    }
+
+    //pk
+    let pk = get(opt, 'pk')
+    if (!isestr(pk)) {
+        pk = 'id'
     }
 
     //pm
@@ -154,10 +170,10 @@ async function importModels(fdModels, sequelize, name, opt = {}) {
     let model
     try {
         if (type === 'js') {
-            model = readJsModel(fn, sequelize)
+            model = readJsModel(fn, sequelize, pk)
         }
         else if (type === 'json') {
-            model = readJsonModel(fn, sequelize)
+            model = readJsonModel(fn, sequelize, pk)
         }
     }
     catch (err) {

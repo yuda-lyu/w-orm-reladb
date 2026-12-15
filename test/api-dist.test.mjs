@@ -45,7 +45,7 @@ describe('dist (installed layout)', function() {
 
     before(async function() {
 
-        fs.rmSync(fd, { recursive: true, force: true })
+        fs.rmSync(fd, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
         fs.mkdirSync(fdDist, { recursive: true })
 
         //build
@@ -67,7 +67,7 @@ describe('dist (installed layout)', function() {
     })
 
     after(function() {
-        fs.rmSync(fd, { recursive: true, force: true })
+        fs.rmSync(fd, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
     })
 
     it('建出之dist不含rollup動態require之樁', function() {

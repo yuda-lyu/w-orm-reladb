@@ -78,7 +78,7 @@ export function defineScopeSuites(label, getOpt) {
         })
 
         after(function() {
-            fs.rmSync(fd, { recursive: true, force: true })
+            fs.rmSync(fd, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
         })
 
         for (let sc of SCOPES) {

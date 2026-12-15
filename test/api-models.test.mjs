@@ -64,7 +64,7 @@ describe('models file', function() {
     })
 
     after(function() {
-        fs.rmSync(fd, { recursive: true, force: true })
+        fs.rmSync(fd, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
     })
 
     it('已具主鍵設定之model經各函數與createStorage後位元組與mtime不變', async function() {

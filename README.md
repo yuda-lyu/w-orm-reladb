@@ -2526,5 +2526,13 @@ What did **not** change: the signatures and the return values of every function;
 
 **Known limits** (unchanged and not part of this change): two tables whose names differ only in case collide on a case insensitive file system (Windows, macOS); `genModelsByDB` with a non string `option.storage` throws the `TypeError` of `path.resolve` synchronously; a column named `__proto__`, `constructor` or `prototype` is written to the model file but `sequelize` leaves it out of the table it creates, `sequelize`'s sqlite dialect drops the backticks of a name (`a`b` becomes `ab`) and turns a lone surrogate into `U+FFFD`; a `js` model file that was already loaded in the process is not read again after it is rewritten (the `require` cache of Node); a table name longer than the file system allows passes the name check and fails when it is written (the throw described above).
 
+### Breaking change: a model without a primary key takes the column of `opt.pk` (1.1.94)
+
+| What | Before | Now |
+|---|---|---|
+| no column of the model is marked `primaryKey` and `opt.pk` names another column than `id` (for example `uid`) | the column `id` was taken as the primary key if the model had one; if it had none, `sequelize` added an `id` column that the table does not have and every query failed | the column named by `opt.pk` is taken as the primary key (in memory only, the model file is not written) |
+
+Nothing changes for a model that already marks a primary key, or when `opt.pk` is not given (`id`).
+
 ## Documentation
 To view documentation or get support, visit [docs](https://yuda-lyu.github.io/w-orm-reladb/WOrm.html).

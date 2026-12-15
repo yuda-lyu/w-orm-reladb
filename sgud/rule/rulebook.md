@@ -96,9 +96,10 @@
 
 ## R9 model 檔(E1;規格 T9)
 
-- 任何函數皆不寫 model 檔。model 完全沒有主鍵設定而有 `id` 欄者,於記憶體內把 `id` 補為主鍵(已有其他主鍵者不改動,否則成為複合主鍵而使主鍵去重失效〔opus F14〕):js 格式於呼叫定義函數期間暫以實例自有屬性包裝 `sequelize.define`,結束即刪除該屬性;json 格式於 `define` 前補上(`src/importModels.mjs`)。原 `src/modifyModel.mjs` 已刪除〔sol F16:照搬 w-orm-mdb 之「需要時寫檔」於第一次讀取仍會寫檔〕。
+- 任何函數皆不寫 model 檔。model 完全沒有主鍵設定而有 `opt.pk` 欄(預設 `id`)者,於記憶體內把該欄補為主鍵(2026-12-15 起依 `opt.pk`,前版寫死 `id`:主鍵另名而 model 未標主鍵時,sequelize 會自行加上資料表所無之 `id` 欄;已有其他主鍵者不改動,否則成為複合主鍵而使主鍵去重失效〔opus F14〕):js 格式於呼叫定義函數期間暫以實例自有屬性包裝 `sequelize.define`,結束即刪除該屬性;json 格式於 `define` 前補上(`src/importModels.mjs`)。原 `src/modifyModel.mjs` 已刪除〔sol F16:照搬 w-orm-mdb 之「需要時寫檔」於第一次讀取仍會寫檔〕。
+- **`src/importModels.mjs` 為系列內匯入 model 檔之單一實作**:w-orm-mdb 深層引用之(原自備一份且會改寫使用者之 model 檔,2026-12-15 移除),簽章與路徑不得擅改;型別取自傳入之 sequelize 實例所屬之類別(`sequelize.constructor`),不另引入 sequelize,使兩套件各裝一份 sequelize 時型別仍與實例同源。
 - 盤點:`rg -n "writeFileSync|renameSync|unlinkSync" src/` → 只可命中 `src/genModelsByTabs.mjs`(專屬函數,產生 model 檔為其用途,刻意保留);七函數、createStorage、init 之路徑不得命中。
-- 測試:api-models(含縮排、空行、CRLF 之 model 經八個函數後位元組與 mtime 不變;缺主鍵設定之 model 亦不寫檔且 id 為主鍵;4 行程併發各 51 次操作後 model 檔不變且全部成功)。
+- 測試:`unit-importmodels-name` S5、S6(`opt.pk` 五種情形 × js/json、經 WOrmReladb);api-models(含縮排、空行、CRLF 之 model 經八個函數後位元組與 mtime 不變;缺主鍵設定之 model 亦不寫檔且 id 為主鍵;4 行程併發各 51 次操作後 model 檔不變且全部成功)。
 
 ## R10 發布產物(dist)之可用性:model 檔之動態載入
 

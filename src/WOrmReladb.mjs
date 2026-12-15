@@ -830,8 +830,8 @@ function WOrmReladb(opt = {}) {
             throw diag.err(errSeq)
         }
 
-        //importModels, 若model內id不是pk則需要強制更改成為pk, 否則sequelize無法匯入; 其錯誤只進診斷輸出之細節, 對外為本套件之固定訊息err
-        let r = await pm2resolve(importModels)(opt.fdModels, sequelize, opt.cl, { sync, type: opt.modelType })
+        //importModels, model完全沒有主鍵設定時以opt.pk欄為主鍵(只於記憶體內補上), 否則sequelize無法匯入(有id欄)或自行加上資料表所無之id欄(無id欄); 其錯誤只進診斷輸出之細節, 對外為本套件之固定訊息err
+        let r = await pm2resolve(importModels)(opt.fdModels, sequelize, opt.cl, { sync, type: opt.modelType, pk: opt.pk })
 
         //check
         if (r.state === 'error') {

@@ -83,7 +83,7 @@ describe('diaglog', function() {
     })
 
     after(function() {
-        fs.rmSync(dir, { recursive: true, force: true })
+        fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
         try {
             fs.rmdirSync('./test/_tmp') //僅在空資料夾時移除
         }

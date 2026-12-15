@@ -75,7 +75,7 @@ describe('讀取即拋錯之輸入依原失敗通道拒絕(R23, sqlite)', functi
     })
 
     after(function() {
-        fs.rmSync(dir, { recursive: true, force: true })
+        fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
     })
 
     beforeEach(async function() {

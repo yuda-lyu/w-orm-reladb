@@ -33,7 +33,7 @@ describe('建構: opt容器與成員之可讀性(R23)', function() {
     })
 
     after(function() {
-        fs.rmSync(dir, { recursive: true, force: true })
+        fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
         fs.rmSync('./models/zz557.js', { force: true }) //修前版本對不可讀之fd會寫入預設資料夾, 此處保險清除
     })
 
@@ -147,7 +147,7 @@ describe('genModelsByTabs: fd、tabs、opt與欄位型別之可讀性(R23)', fun
     })
 
     after(function() {
-        fs.rmSync(dir, { recursive: true, force: true })
+        fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
         fs.rmSync(`./models/${name}.js`, { force: true }) //修前版本對不可讀之fd會寫入預設資料夾./models, 此處保險清除
     })
 

@@ -220,7 +220,7 @@ describe('unit-ctor-opt', function() {
 
     after(async function() {
         let fs = await import('fs')
-        fs.rmSync('test/_tmp/unit-ctor-opt', { recursive: true, force: true })
+        fs.rmSync('test/_tmp/unit-ctor-opt', { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
     })
 
 })
