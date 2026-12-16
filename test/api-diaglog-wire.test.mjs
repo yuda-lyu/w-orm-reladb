@@ -165,7 +165,7 @@ let noPw = (s, msg = '') => {
 
 
 //WIRE_APPLIED, 經本套件站點重跑之語料案; WIRE_NA, 不適用(理由)
-let WIRE_APPLIED = ['T01', 'T07', 'K01', 'K09', 'V02', 'E01', 'E07', 'P01', 'S07', 'C01', 'C14', 'R01', 'R04', 'R07', 'R11', 'R12', 'O01', 'A07']
+let WIRE_APPLIED = ['T01', 'T07', 'K01', 'K09', 'V02', 'E01', 'E07', 'P01', 'S07', 'C01', 'C14', 'R01', 'R04', 'R07', 'R11', 'R12', 'R28', 'O01', 'A07']
 let WIRE_NA = {
     A11: 'genDiagFunLog之opt.safeKeys為轉接器自身之選項, 本套件不呼叫genDiagFunLog(由使用端產生後經opt.funLog傳入); 經本套件之路徑即A07接線(safe之鍵為本套件固定之stmt、mode、cl、name、type、errType、errCode; wsemi 1.9.33新增之案)',
     U22: '本套件不使用getDiagSecrets之conns(連線位址)來源: 連線字串以urls、帳號與密碼以選項分別給予、sqlite路徑以paths宣告(R17-8 secrets鎖定於unit-diaglog; wsemi 1.9.33新增之案)',
@@ -272,6 +272,19 @@ describe('diaglog wire(R-DIAG接線)', function() {
             let { r } = await viaHook(e)
             let { detail } = await viaListener(e)
             assert.strictEqual(verify(c, { e, r, c: detail }, ctx), null)
+        })
+
+        //驅動(sequelize、tedious、sqlite3)未見把連線物件掛在錯誤上, 此案驗的是接線: model檔之hook為使用端程式, 可拋出持有HTTP客戶端連線之錯誤
+        it('R28 錯誤持有共用之連線資源(agent、socket、http2之Session、undici分派器)由hook拋出 → select之reject為副本且該等為[Object], error事件同源(wsemi 1.9.116新增之案)', async function() {
+            let c = cases.find((x) => x.id === 'R28')
+            let ctx = mkCtx({ util: true })
+            let e = c.make(ctx)
+            //前提: 未經遮罩之原值不符語料期望(本案有鑑別力)
+            assert.notStrictEqual(verify(c, e, ctx), null)
+            let { r, evs } = await viaHook(e)
+            assert.notStrictEqual(r, e)
+            assert.strictEqual(verify(c, r, ctx), null)
+            assert.deepStrictEqual(evs, [['select', null, 'failed ***']])
         })
 
         it('O01 logDetail:true且無funLog: console.log(固定標籤, 遮罩後之錯誤副本)一次, 不含detail類秘密', async function() {
