@@ -1,21 +1,21 @@
 {
   "name": "w-orm-reladb",
-  "version": "1.1.102",
+  "version": "1.1.103",
   "description": "以MSSQL或SQLite為後端之w-orm系列資料庫操作套件",
   "main": "dist/w-orm-reladb.umd.js",
   "dependencies": {
     "json5": "^2.2.3",
     "sqlite3": "^6.0.1",
     "tedious": "^20.4.4",
-    "w-auto-sequelize": "^1.0.127",
-    "wsemi": "^1.9.120"
+    "w-auto-sequelize": "^1.0.128",
+    "wsemi": "^1.9.124"
   },
   "dependenciesTemp": {
     "@journeyapps/sqlcipher": "^5.3.1",
     "msg": "install sqlcipher fo the protection when db=sqlite"
   },
   "devDependencies": {
-    "w-package-tools": "^1.1.41"
+    "w-package-tools": "^1.1.42"
   },
   "scripts": {
     "test": "mocha --parallel \"test/*.test.mjs\" --timeout 180000",
