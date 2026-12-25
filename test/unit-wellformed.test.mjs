@@ -292,7 +292,7 @@ describe('單一出處與接線站點掃描(盤點指令見R13)', function() {
         assert.strictEqual(count(c, /chkOrmData\(/g), 1, 'chkWf')
         let w = src('WOrmReladb.mjs')
         assert.strictEqual(count(w, /import chkOrmStr from 'wsemi\/src\/chkOrmStr\.mjs'/g), 1)
-        assert.strictEqual(count(w, /chkOrmStr\(/g), 2, '建構時opt名稱(迴圈)與sqlite之opt.storage之NUL(R20, 第213項)各一')
+        assert.strictEqual(count(w, /chkOrmStr\(/g), 4, '建構時opt名稱(迴圈)、sqlite之opt.storage之NUL(R20, 第213項)、opt.url解碼後之帳號與密碼(R36)各一')
         assert.strictEqual(count(w, /chkOrmData/g), 0)
     })
 

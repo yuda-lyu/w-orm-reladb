@@ -257,7 +257,7 @@ describe('R12 寫入側DATE範圍: genDateChecker(attrs)(rec) 回傳第一個範
         assert.strictEqual(chk({ 'zzz': new Date(8.64e15), 'd.x': new Date(8.64e15) }), null)
     })
 
-    it('數據欄位自原型鏈繼承者亦讀取檢核(保守: create與bulkCreate不讀原型鏈屬性而update會讀)', function() {
+    it('數據欄位自原型鏈繼承者亦讀取檢核(保守: 各寫入函數只寫自有欄位, 檢核仍含繼承者)', function() {
         let rec = Object.create({ d: new Date(8.64e15) })
         assert.strictEqual(chk(rec), 'd')
         let ok = Object.create({ d: new Date(0) })

@@ -454,7 +454,7 @@ describe('diaglog wire(R-DIAG接線)', function() {
                 return oldQuery.call(this, sql, ...rest)
             }
             try {
-                let w = wo(getOpt({ useEncryption: true }))
+                let w = wo(getOpt({ url: `sqlite://${SEC.username}:${SEC.password}`, useEncryption: true }))
                 let a = await settle(w.init())
                 assert.ok(a.err instanceof DbErr, String(a.err))
                 assert.strictEqual(a.err.message, 'SQLITE_NOTADB: file is not a database: PRAGMA key = \'***\'')

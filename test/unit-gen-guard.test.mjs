@@ -63,7 +63,6 @@ let EXPECTED_BUILDERS = [
 let EXPECTED_IMPORTS = [
     './isModelFileName.mjs',
     './json5Text.mjs',
-    'fs',
     'lodash-es/each.js',
     'lodash-es/get.js',
     'sequelize',
@@ -71,10 +70,12 @@ let EXPECTED_IMPORTS = [
     'wsemi/src/cvJsKey.mjs',
     'wsemi/src/cvJsStr.mjs',
     'wsemi/src/fsCreateFolder.mjs',
+    'wsemi/src/fsWriteText.mjs',
     'wsemi/src/getDiag.mjs',
     'wsemi/src/iseobj.mjs',
     'wsemi/src/isestr.mjs',
     'wsemi/src/isfun.mjs',
+    'wsemi/src/setOwnKey.mjs',
     'wsemi/src/strright.mjs',
 ]
 

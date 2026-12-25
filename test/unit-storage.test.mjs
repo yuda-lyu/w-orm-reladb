@@ -13,7 +13,7 @@ import wo from '../src/WOrmReladb.mjs'
 //  R20-5 其他方言(mssql、mysql、mariadb、postgres)不檢(opt.storage 只供 sqlite 使用)
 //  R20-6 順序: 孤立代理碼元(R13)與 opt.db、opt.cl 之檢核先於本規則; url 之 dialect 無效者先報 url 之錯
 //  R20-7 拒收時不改動呼叫端之 opt.storage、不建立任何檔案或資料夾
-//  R20-8 接線站點掃描: chkOrmStr 於 WOrmReladb.mjs 兩處(建構迴圈、sqlite 之 storage NUL), 程式碼中 ':memory:' 字面只在拒收處
+//  R20-8 接線站點掃描: chkOrmStr 於 WOrmReladb.mjs 兩處(建構迴圈、sqlite 之 storage NUL), 程式碼中 ':memory:' 字面恰兩處(storageRaw 之拒收、closeTxConn 之記憶體資料庫判斷)
 //行為之端到端驗證(各函數不得被呼叫到、不建立檔案)見 api-sqlite-open 之 R20
 
 
@@ -27,7 +27,7 @@ let root = path.resolve(dir)
 
 let urls = {
     sqlite: 'sqlite://:',
-    sqliteEnc: 'sqlite://tuser:S3cretPw@:', //useEncryption 時須帳號與密碼
+    sqliteEnc: 'sqlite://tuser:S3cretPw', //useEncryption 時須帳號與密碼, 且不得有@(R36)
     mssql: 'mssql://username:password@localhost:1433',
     mysql: 'mysql://username:password@localhost:3306',
     mariadb: 'mariadb://username:password@localhost:3306',
@@ -240,13 +240,18 @@ describe('opt.storage 建構時拒收(unit)', function() {
         let src = (fn) => fs.readFileSync(`./src/${fn}`, 'utf8').replace(/\r\n/g, '\n').replace(/^[ \t]*\/\*[\s\S]*?\*\//gm, '').replace(/\/\/.*$/gm, '')
         let count = (s, re) => (s.match(re) || []).length
 
-        it(':memory: 字面於 src 程式碼中只出現在 WOrmReladb.mjs 之拒收判斷一處', function() {
-            let n = 0
+        it(':memory: 字面於 src 程式碼中恰在 WOrmReladb.mjs 兩處: 一處為 storageRaw 之拒收, 一處為 closeTxConn 之記憶體資料庫判斷', function() {
+            let ns = {}
             for (let fn of fs.readdirSync('./src').filter((v) => /\.(mjs|js)$/.test(v))) {
-                n += count(src(fn), /:memory:/g)
+                let n = count(src(fn), /:memory:/g)
+                if (n > 0) {
+                    ns[fn] = n
+                }
             }
-            assert.strictEqual(n, 1)
-            assert.strictEqual(count(src('WOrmReladb.mjs'), /:memory:/g), 1)
+            assert.deepStrictEqual(ns, { 'WOrmReladb.mjs': 2 })
+            let w = src('WOrmReladb.mjs')
+            assert.strictEqual(count(w, /if \(storageRaw === ':memory:'\) \{\s*throw new Error\(/g), 1)
+            assert.strictEqual(count(w, /async function closeTxConn\([^)]*\) \{\s*let c = t\.connection\s*if \(c\.filename === ':memory:'\) \{\s*return\s*\}/g), 1)
         })
 
         it('sqlite 之拒收判斷在 dialect 確定之後、opt.storage 被 path.resolve 之前', function() {

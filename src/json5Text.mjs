@@ -6,13 +6,14 @@ import cvJsStr from 'wsemi/src/cvJsStr.mjs'
 //json模型檔先建物件再經本檔序列化, 不以字串拼接或權杖取代組出外來文字(genModelsByTabs.mjs有守門測試)
 //
 //字串字面值之跳脫規則(含須跳脫之字元範圍與寫法)之擁有者為wsemi之cvJsStr(js模型檔之表名與欄名亦經wsemi之cvJsStr、cvJsKey), 本檔不自備;
-//本檔只決定[JSON5.stringify輸出中, 哪些字元仍原樣保留而須再跳脫](RE_RAW), 其跳脫寫法由cvJsStr導出: 單一碼元c之跳脫 = cvJsStr(c).slice(1, -1)
+//本檔只決定[JSON5.stringify輸出中, 哪些字元須再問cvJsStr](RE_ASK), 是否跳脫與跳脫寫法皆由cvJsStr導出: 字元c之寫法 = cvJsStr(c).slice(1, -1), 不須跳脫者得原字元
 //註: 本檔之正則一律以\u{XXXX}(帶u旗標)與\xHH表示, 不用\uXXXX(編輯工具會於寫入時解碼為字元本身)
 
 
-//RE_RAW, JSON5.stringify輸出中仍原樣保留而須跳脫之字元(JSON5自行跳脫引號、反斜線、C0控制字元與U+2028、U+2029; DEL、C1、雙向控制字元與孤立代理字元則原樣輸出);
-//帶u旗標時成對之代理字元為單一碼點, 不會被此範圍命中; 範圍須與cvJsStr之須跳脫範圍一致(有測試逐碼元核對: 輸出內無cvJsStr須跳脫而原樣殘留之字元)
-const RE_RAW = /[\x7f-\x9f\u{200e}\u{200f}\u{202a}-\u{202e}\u{2066}-\u{2069}\u{d800}-\u{dfff}]/gu
+//RE_ASK, JSON5.stringify輸出中, 換行(結構)與可見之ASCII以外之全部字元; 不自列須跳脫之範圍, 使wsemi之範圍改變時隨之改變(JSON5自行跳脫引號、反斜線、C0控制字元與U+2028、U+2029, 其寫法皆為可見之ASCII);
+//帶u旗標時成對之代理字元為單一碼點, cvJsStr原樣交還
+// eslint-disable-next-line no-control-regex
+const RE_ASK = /[^\n\x20-\x7e]/gu
 
 
 /**
@@ -25,7 +26,7 @@ const RE_RAW = /[\x7f-\x9f\u{200e}\u{200f}\u{202a}-\u{202e}\u{2066}-\u{2069}\u{d
  */
 function json5Text(obj) {
     let t = JSON5.stringify(obj, null, 4)
-    return t.replace(RE_RAW, (c) => cvJsStr(c).slice(1, -1))
+    return t.replace(RE_ASK, (c) => cvJsStr(c).slice(1, -1))
 }
 
 

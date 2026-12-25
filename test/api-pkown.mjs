@@ -315,6 +315,14 @@ export function definePkOwnSuites(label, getOpt) {
             }
         })
 
+        it('非主鍵欄之繼承欄位於save更新既有列時亦不寫入(與新增一致; R25)', async function() {
+            //S5: save之更新只寫自有欄位
+            await reset(SEED_N)
+            await adm.insert({ id: 'n1', name: 'keep' })
+            assert.deepStrictEqual(await wT.save(Object.assign(Object.create({ name: 'inh-name' }), { id: 'n1' })), [{ n: 1, nInserted: 0, nModified: 0, ok: 1 }])
+            assert.strictEqual((await adm.select({ id: 'n1' }))[0].name, 'keep')
+        })
+
         it('非物件之列與無自有鍵之物件(既有處置不變): insert([5])拋原生TypeError(autoGenPk為true)、autoGenPk為false時為未帶之拒絕; 鍵全在原型上之單一物件與空物件為輸入無效之早退', async function() {
             //S1 非物件之列維持賦值(使既有之原生TypeError訊息不變); 其餘為規則以外之行為
             await reset(SEED_Y)

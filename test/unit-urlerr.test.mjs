@@ -3,9 +3,10 @@ import { execFile } from 'child_process'
 import wo from '../src/WOrmReladb.mjs'
 
 
-//rulebook R17-6(依dspec〈診斷輸出與遮罩〉Q2, wsemi之maskDiagUrl): 建構函式對不合格opt.url之例外訊息(throwUrlErr, 共7個呼叫點)不得回顯帳號、密碼與主機
+//rulebook R17-6(依dspec〈診斷輸出與遮罩〉Q2, wsemi之maskDiagUrl): 建構函式對不合格opt.url之例外訊息(throwUrlErr, 7種前綴)不得回顯帳號、密碼與主機
 //  訊息前綴(如invalid host in opt.url)與Error型態不變; 回顯之url只含scheme:
 //    scheme(不分大小寫)為mssql、sqlite、mysql、mariadb、postgres之一者回 <宣告之scheme>://***; 其餘(scheme不在清單、看似scheme之秘密、無://、://開頭)整段為***
+//R36(帳密以百分比編碼書寫): 用到帳密者(sqlite僅加密時), 無法解碼、解碼後含NUL、@之個數不合(非sqlite恰一個, 加密之sqlite不得有)、或方言之後另有://者, 皆為S3; 解碼後之值交給驅動者見unit-urlcred
 //不連線(只建構), 不需外部服務
 
 
@@ -55,20 +56,44 @@ let cases = [
     ['S3', 'mssql://Za:Zb:Zc@db.local:1433', 'mssql://***'],
     ['S3', 'mssql://Zonly7', 'mssql://***'],
     ['S3', 'sqlite://Zonly7@', 'sqlite://***'],
+    ['S3', 'mssql://Zhost9:1433', 'mssql://***'], //無@
+    ['S3', 'mssql://Zuser9:Zpw7@@db.local:1433', 'mssql://***'], //多於一個@: 密碼含未編碼之@者, 主機會取錯
+    ['S3', 'mssql://Zuser9:Zp@ss7@db.local:1433', 'mssql://***'],
+    ['S3', `mssql://${USER}:${PW}@db.local:1433@`, 'mssql://***'],
+    ['S3', `sqlite://${USER}:Zp@ss7`, 'sqlite://***', { useEncryption: true }], //加密之sqlite: 密碼不得於@處被截短而照常建構
+    ['S3', `sqlite://${USER}:${PW}@`, 'sqlite://***', { useEncryption: true }],
+    ['S3', `sqlite://${USER}:${PW}@:`, 'sqlite://***', { useEncryption: true }],
+    ['S3', `sqlite://${USER}@`, 'sqlite://***', { useEncryption: true }],
+    ...['mssql', 'mysql', 'mariadb', 'postgres'].flatMap((d) => [
+        ['S3', `${d}://${USER}:Zp@ss7@db.local:1433`, `${d}://***`],
+        ['S3', `${d}://${USER}:${PW}@db.local:1433@Zq1`, `${d}://***`], //埠之後之@: 主機與埠雖取得到, 仍為個數不合
+        //方言之後另有://(密碼、帳號、埠之後): 其後之內容不得默默丟棄
+        ['S3', `${d}://${USER}:Zp://ss7@db.local:1433`, `${d}://***`],
+        ['S3', `${d}://Zb://Zc:${PW}@db.local:1433`, `${d}://***`],
+        ['S3', `${d}://${USER}:${PW}@db.local:1433://Zq1`, `${d}://***`],
+        ['S3', `${d}://${USER}:${PW}@db.local:1433://`, `${d}://***`],
+    ]),
+    ['S3', `sqlite://${USER}:Zp://ss7`, 'sqlite://***', { useEncryption: true }], //加密之sqlite: 密碼不得於://處被截短而照常建構
+    ['S3', `sqlite://${USER}:${PW}://`, 'sqlite://***', { useEncryption: true }],
+    ['S3', `sqlite://Zb://Zc:${PW}`, 'sqlite://***', { useEncryption: true }],
+    //S3: 帳號或密碼無法以百分比解碼(孤立之%、非十六進位、非UTF-8、編碼後之孤立代理), 或解碼後含NUL
+    ...['%', 'Zp%', '%Zq1', '%4', '%zz', '%FF', '%E4%B8', '%ED%A0%80', '%00', 'Zp%00ss7'].flatMap((v) => [
+        ['S3', `mssql://${USER}:${v}@db.local:1433`, 'mssql://***'],
+        ['S3', `postgres://${v}:${PW}@db.local:5432`, 'postgres://***'],
+        ['S3', `sqlite://${USER}:${v}`, 'sqlite://***', { useEncryption: true }],
+        ['S3', `sqlite://${v}:${PW}`, 'sqlite://***', { useEncryption: true }],
+    ]),
     //S4: 帳號為空(非sqlite, 或sqlite加密)
     ['S4', `mssql://:${PW}@db.local:1433`, 'mssql://***'],
-    ['S4', `sqlite://:${PW}@`, 'sqlite://***', { useEncryption: true }],
+    ['S4', `sqlite://:${PW}`, 'sqlite://***', { useEncryption: true }],
     //S5: 密碼為空
     ['S5', `mssql://${USER}:@db.local:1433`, 'mssql://***'],
-    ['S5', `sqlite://${USER}:@`, 'sqlite://***', { useEncryption: true }],
-    //S6: host為空; 含無@之host:port(被當成帳密解析)
+    ['S5', `sqlite://${USER}:`, 'sqlite://***', { useEncryption: true }],
+    //S6: host為空
     ['S6', `mssql://${USER}:${PW}@:1433`, 'mssql://***'],
     ['S6', `mssql://${USER}:${PW}@`, 'mssql://***'],
-    ['S6', 'mssql://Zhost9:1433', 'mssql://***'],
-    ['S6', 'mssql://Zuser9:Zpw7@@db.local:1433', 'mssql://***'],
-    //S7: port為空; 含多個@、查詢字串、空白、IPv6、反向筆誤(密碼落在主機位置, 舊版會回顯)
+    //S7: port為空; 含查詢字串、空白、IPv6、反向筆誤(密碼落在主機位置, 舊版會回顯)
     ['S7', `mssql://${USER}:${PW}@db.local`, 'mssql://***'],
-    ['S7', 'mssql://Zuser9:Zp@ss7@db.local:1433', 'mssql://***'],
     ['S7', `mssql://${USER}:${PW}@db.local?pw=Zq1`, 'mssql://***'],
     ['S7', `mssql://${USER}:${PW}@db.local/db?pw=Zq1`, 'mssql://***'],
     ['S7', `mssql://${USER}:${PW}@db local`, 'mssql://***'],
@@ -93,7 +118,7 @@ describe('throwUrlErr(R17-6): opt.url不合格之例外訊息不回顯帳密', f
         })
     }
 
-    it('7個呼叫點各至少1案(涵蓋全部前綴)', function() {
+    it('7種前綴各至少1案', function() {
         let sites = new Set(cases.map((v) => v[0]))
         assert.deepStrictEqual([...sites].sort(), Object.keys(P).sort())
         for (let site of sites) {
@@ -106,7 +131,18 @@ describe('throwUrlErr(R17-6): opt.url不合格之例外訊息不回顯帳密', f
         assert.strictEqual(build(`mssql://${USER}:${PW}@db.local:1433`), null)
         assert.strictEqual(build('sqlite://:'), null)
         assert.strictEqual(build(`sqlite://${USER}:${PW}@:`), null)
-        assert.strictEqual(build(`sqlite://${USER}:${PW}@:`, { useEncryption: true }), null)
+        assert.strictEqual(build(`sqlite://${USER}:${PW}`, { useEncryption: true }), null)
+    })
+
+    it('未加密之sqlite不用帳密: @之個數、方言之後之://與百分比編碼皆不檢', function() {
+        for (let v of ['Zp@ss7', 'Zp@ss7@', 'Zp%', '%00', `${PW}@:`, 'Zp://ss7', `${PW}://`, `${PW}@:://Zq1`]) {
+            assert.strictEqual(build(`sqlite://${USER}:${v}`), null, v)
+        }
+    })
+
+    it('://以百分比編碼書寫者照常建構', function() {
+        assert.strictEqual(build(`mssql://${USER}:Zp${encodeURIComponent('://')}ss7@db.local:1433`), null)
+        assert.strictEqual(build(`sqlite://${USER}:Zp${encodeURIComponent('://')}ss7`, { useEncryption: true }), null)
     })
 
     it('孤立代理碼元之opt.url: 前綴不變且不回顯值(R13, 先於url解析)', function() {

@@ -96,7 +96,7 @@ insert與insertBulk整批reject(同批皆不寫入)、save該筆ok為0附err，�
 <p>注意: 主鍵只認自有可列舉之資料屬性(第569項, R25): 數據物件之主鍵欄(opt.pk)為繼承(原型鏈上，如Object.create({ id })之原型、類別原型上之get id()或資料屬性，不論繼承值之型別)或自有不可列舉者，一律視為[未帶]，
 與鍵不存在同處置：insert、insertBulk、save於opt.autoGenPk為true時補新主鍵(以Object.defineProperty設為自有可列舉之資料屬性，不用賦值，故原型之主鍵欄為frozen或僅有getter者亦可)、為false時整批reject(invalid data[索引].主鍵欄, autoGenPk is false)；
 del該筆ok為0並附invalid data[索引].主鍵欄，不得刪除庫內與繼承值相同之列；save不得以繼承值更新同值之列，insert與insertBulk不得因繼承值而跳過、撞鍵或寫入以繼承值為主鍵之列。
-修前讀得繼承值即視為已帶而寫入、更新或刪除該值所指之列。自有可列舉者不變(含自有存取器於複製階段轉為資料屬性、自有主鍵遮蔽原型上之同名屬性)；非主鍵欄之繼承欄位不變；selectByPk收純量，不適用</p>
+修前讀得繼承值即視為已帶而寫入、更新或刪除該值所指之列。自有可列舉者不變(含自有存取器於複製階段轉為資料屬性、自有主鍵遮蔽原型上之同名屬性)；非主鍵欄之繼承欄位於新增與更新皆不寫入(save之更新亦只比對與寫入自有可列舉之欄位)；selectByPk收純量，不適用</p>
 <p>注意: 讀取即拋錯之輸入(第557項, R23): 已撤銷之Proxy、Symbol.toStringTag或ownKeys陷阱拋錯之物件、成員為存取器而拋錯者，經wsemi之chkReadable分辨後依原失敗通道拒絕，訊息為固定詞彙invalid &lt;名稱&gt;: must be a readable value(不含原例外文字)：
 建構之opt與其成員(opt.url、db、cl、fdModels、modelType、pk、storage、autoGenPk、useStable、useEncryption、logging)同步throw(invalid opt、invalid opt.&lt;成員&gt;)，不被當成未給而改用預設；
 七函數之option(invalid option、invalid option.&lt;成員&gt;)、data(invalid data)、selectByPk之pk(invalid pk)為reject，error事件恰一次且data為null，不連線、不寫入；genModelsByDB之option與genModelsByTabs之fd、tabs、opt同步throw。
@@ -105,13 +105,16 @@ del該筆ok為0並附invalid data[索引].主鍵欄，不得刪除庫內與繼�
 複製之後才讀取之原型存取器與繼承之存取器等所拋之外來錯誤，屬診斷出口(經遮罩之外來錯誤)而不轉為上述固定詞彙(已知限制，見R23)</p>
 <p>注意: 建構時opt只讀不寫(第1204項, V9)：不新增、不改動、不刪除呼叫端opt之任何鍵(凍結、封存、禁止擴充、只有getter之鍵與Proxy之set陷阱皆不影響建構)；各鍵恰讀取一次(存取器不被多讀)，
 業務鍵(url至useEncryption)先於診斷選項(logDetail、funLog)讀取(V11)。opt為原始值(5、'abc'等)者維持原TypeError，null維持原Cannot read properties of null</p>
-<p>注意: sqlite加密(opt.useEncryption)之PRAGMA key之帳號與密碼含單引號時，以兩個單引號轉義(第1204項, RD4)，不再使指令斷裂</p></li></ul></dd>
+<p>注意: sqlite加密(opt.useEncryption)之PRAGMA key為opt.url內之帳號與密碼解碼後之值，含單引號時，以兩個單引號轉義(第1204項, RD4)，不再使指令斷裂</p>
+<p>注意: 寫入函數(insert、insertBulk、save、del、delAll)與createStorage於資料庫操作完成後之關閉連線失敗，不改變已確定之結果，只輸出診斷(sequelize close failed)，不發出error事件；操作本身失敗者仍以原錯誤reject(R34)。
+select、selectByPk與呼叫端自行關閉實例者，關閉失敗仍為reject</p>
+<p>注意: change事件所帶之結果為複本，訂閱函數改寫時不影響呼叫端所得之回傳值(R35)</p></li></ul></dd>
     
 
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line163">line 163</a>
+        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line175">line 175</a>
     </li></ul></dd>
     
 
@@ -283,7 +286,7 @@ del該筆ok為0並附invalid data[索引].主鍵欄，不得刪除庫內與繼�
                 </td>
             
 
-            <td class="description last"><p>輸入連接資料庫字串，資料庫可選'mssql'、'sqlite'、'mysql'、'mariadb'、'postgres'，預設'mssql://username:password@localhost:1433'。格式不合者建構時拋出Error(訊息前綴如invalid host in opt.url)，訊息內回顯之url只含scheme：scheme為上列五者之一時為'<scheme>://<em><strong>'，其餘(含無://者)整段為</strong></em>，不回顯主機、帳號與密碼(wsemi之maskDiagUrl)</p></td>
+            <td class="description last"><p>輸入連接資料庫字串，資料庫可選'mssql'、'sqlite'、'mysql'、'mariadb'、'postgres'，預設'mssql://username:password@localhost:1433'。埠號須為1至65535之整數(sqlite不檢)。帳號與密碼各以百分比編碼書寫(即encodeURIComponent(帳號)、encodeURIComponent(密碼)；純英數者不變)，本套件解碼後使用，主機與埠不解碼：密碼含@、:、/等字元者須編碼，含%者寫為%25；無法解碼、解碼後含NUL、帳號密碼與主機之間以外另有@(加密之sqlite無主機，故不得有@)、或資料庫種類之後另有://者，建構時拋出Error(訊息前綴invalid username or password in opt.url)。未加密之sqlite不使用帳密，不檢亦不解碼(R36)。格式不合者建構時拋出Error(訊息前綴如invalid host in opt.url、invalid port in opt.url)，訊息內回顯之url只含scheme：scheme為上列五者之一時為'<scheme>://<em><strong>'，其餘(含無://者)整段為</strong></em>，不回顯主機、帳號與密碼(wsemi之maskDiagUrl)</p></td>
         </tr>
 
     
@@ -523,7 +526,7 @@ del該筆ok為0並附invalid data[索引].主鍵欄，不得刪除庫內與繼�
                 </td>
             
 
-            <td class="description last"><p>輸入資料表設定檔類型字串，可有'js'、'json'，預設'js'</p></td>
+            <td class="description last"><p>輸入資料表設定檔類型字串，可有'js'、'json'(區分大小寫)，預設'js'，其他值視為未給而用預設</p></td>
         </tr>
 
     
@@ -854,15 +857,13 @@ del該筆ok為0並附invalid data[索引].主鍵欄，不得刪除庫內與繼�
 <dl class="details">
     
     <dt class="tag-description">Description:</dt>
-    <dd class="tag-description"><ul class="dummy"><li><p>關閉sequelize</p>
-<p>註: sqlite之storage無法開啟(資料夾、檔名超長、無權限、路徑非法等SQLITE_CANTOPEN)時，sequelize仍把開啟失敗之Database留在連線表，其close()永不回呼而使sequelize.close()永不settle(各函數隨之永不settle)；
-故sqlite於close前先移除未開啟之Database(dropUnopenedConn，R19)，使開啟失敗之錯誤得以既有通道交出</p></li></ul></dd>
+    <dd class="tag-description"><ul class="dummy"><li><p>關閉sequelize</p></li></ul></dd>
     
 
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line871">line 871</a>
+        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line1421">line 1421</a>
     </li></ul></dd>
     
 
@@ -970,7 +971,7 @@ del該筆ok為0並附invalid data[索引].主鍵欄，不得刪除庫內與繼�
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line2273">line 2273</a>
+        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line2916">line 2916</a>
     </li></ul></dd>
     
 
@@ -1075,6 +1076,8 @@ del該筆ok為0並附invalid data[索引].主鍵欄，不得刪除庫內與繼�
     <dd class="tag-description"><ul class="dummy"><li><p>刪除數據</p>
 <p>註: 回傳陣列恆與輸入等長，各筆之n與nDeleted皆為主鍵命中筆數，值為0或1，未命中為0且屬正常結果
 註: 判斷某筆是否真的被刪除一律以nDeleted為準
+註: 所給之option.transaction或其外之任一層已提交或回復者整批reject，不刪除，不降為逐筆ok為0，error事件恰一次(R33)
+註: 本筆失敗(如外鍵約束)不中斷整批，該筆ok為0並附err，err之取法同save
 註: 未帶有效主鍵者為該筆之輸入問題，回ok為0與err且不送查詢條件(以免無效值被轉為null而誤中其他數據)，
 不中斷其餘筆數，以此與[主鍵未命中]之ok為1區辨；主鍵值與主鍵欄型別不符者(整數類主鍵欄給'012'等)亦同
 註: 主鍵值依主鍵欄型別正規化後刪除(字串類主鍵欄之123即'123')，正規化值寫回該筆數據
@@ -1089,7 +1092,7 @@ del該筆ok為0並附invalid data[索引].主鍵欄，不得刪除庫內與繼�
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line1933">line 1933</a>
+        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line2549">line 2549</a>
     </li></ul></dd>
     
 
@@ -1430,13 +1433,14 @@ sequelize之Op Symbol、RegExp值、陣列值(請改用$in)、欄位層$and/$or�
 </ol>
 <p>註: n與nDeleted皆為實際刪除筆數，兩者恆相等，n不得取全表筆數
 註: 條件無命中時回{n:0,nDeleted:0,ok:1}，不視為錯誤
+註: 所給之option.transaction或其外之任一層已提交或回復者整批reject，不刪除，error事件恰一次(R33)
 註: option不可讀或其成員instance、transaction為存取器而拋錯者，於入口階段整批reject(invalid option…)，error事件恰一次且data為null，不刪除任何數據(第557項, R23)</p></li></ul></dd>
     
 
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line2163">line 2163</a>
+        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line2793">line 2793</a>
     </li></ul></dd>
     
 
@@ -1775,7 +1779,7 @@ sequelize之Op Symbol、RegExp值、陣列值(請改用$in)、欄位層$and/$or�
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line2333">line 2333</a>
+        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line2976">line 2976</a>
     </li></ul></dd>
     
 
@@ -2025,7 +2029,7 @@ sequelize之Op Symbol、RegExp值、陣列值(請改用$in)、欄位層$and/$or�
                 </td>
             
 
-            <td class="description last"><p>輸入使用者名稱字串，預設'username'</p></td>
+            <td class="description last"><p>輸入使用者名稱字串，預設'username'。為直接給值，不以百分比解碼(與opt.url內者不同)</p></td>
         </tr>
 
     
@@ -2065,7 +2069,7 @@ sequelize之Op Symbol、RegExp值、陣列值(請改用$in)、欄位層$and/$or�
                 </td>
             
 
-            <td class="description last"><p>輸入密碼字串，預設'password'</p></td>
+            <td class="description last"><p>輸入密碼字串，預設'password'。為直接給值，不以百分比解碼(與opt.url內者不同)</p></td>
         </tr>
 
     
@@ -2419,7 +2423,7 @@ sequelize之Op Symbol、RegExp值、陣列值(請改用$in)、欄位層$and/$or�
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line2417">line 2417</a>
+        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line3060">line 3060</a>
     </li></ul></dd>
     
 
@@ -2724,7 +2728,7 @@ sequelize之Op Symbol、RegExp值、陣列值(請改用$in)、欄位層$and/$or�
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line895">line 895</a>
+        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line1457">line 1457</a>
     </li></ul></dd>
     
 
@@ -2826,13 +2830,14 @@ sequelize之Op Symbol、RegExp值、陣列值(請改用$in)、欄位層$and/$or�
 <dl class="details">
     
     <dt class="tag-description">Description:</dt>
-    <dd class="tag-description"><ul class="dummy"><li><p>初始化sequelize</p></li></ul></dd>
+    <dd class="tag-description"><ul class="dummy"><li><p>初始化sequelize</p>
+<p>註: 初始化失敗(建構、加密設定、整理models等拋錯)者只關閉本次所建之實例並還原sequelize，呼叫端先前以本函數取得之實例與同時進行之其他呼叫皆不受影響；匯入model失敗者不拋錯而以回傳之err交出，其實例由呼叫本函數者關閉</p></li></ul></dd>
     
 
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line784">line 784</a>
+        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line1271">line 1271</a>
     </li></ul></dd>
     
 
@@ -3006,7 +3011,21 @@ sequelize之Op Symbol、RegExp值、陣列值(請改用$in)、欄位層$and/$or�
     <dt class="tag-description">Description:</dt>
     <dd class="tag-description"><ul class="dummy"><li><p>插入數據，僅於主鍵不存在時寫入，已存在者跳過且不覆寫</p>
 <p>由資料庫於主鍵之唯一約束上原子完成[檢查主鍵不存在]與[寫入]，併發時同一主鍵僅有一次成功</p>
-<p>註: n為輸入筆數即本次嘗試插入之基準，nInserted為實際插入筆數，全數已存在而nInserted為0屬正常結果
+<p>註: 只有主鍵已存在者才跳過(含model之defaultScope以外、與已軟刪除而仍在資料表內者)；其他約束之衝突(如他欄之唯一約束、CHECK、NOT NULL、觸發器)為整批reject且同批皆不寫入，
+reject之值為sequelize之錯誤物件，資料庫所給之原因在err.parent.message(R32)
+註: 多筆時全有全無(R33)：於單一交易內寫入，任一筆失敗即回復本次呼叫；已給option.transaction者以巢狀交易(SAVEPOINT)包覆，只回復本次呼叫而不影響交易內先前之寫入，提交與否由呼叫端決定。
+例外: postgres與加密之sqlite(opt.useEncryption)不包交易，逐筆自動提交，中途失敗時其前各筆已寫入(以相同主鍵重試即可)
+註: 所給之option.transaction或其外之任一層已提交或回復者，不分筆數一律整批reject，不寫入，error事件恰一次(R33)
+註: mssql遇死結(錯誤碼1205)時，本函數自開之交易整批重做，至多3次；於呼叫端所給之交易內者不重做，整個交易已由伺服器回復，須由呼叫端重做
+註: 提交已生效而回覆遺失(如提交當下斷線)者亦為reject，此時各筆可能已寫入；以相同主鍵重試不會重複，由本函數自動產生主鍵者則會
+註: 多筆時之交易在另一條連線上：model之hook內自行讀寫資料庫者須帶入options.transaction，自行以sequelize.query('BEGIN')管理交易者須改以option.transaction傳入，否則互等對方之鎖至逾時而整批reject
+註: 多筆時hook所得之options.transaction為本次呼叫之SAVEPOINT(未給option.transaction者為本函數自開之交易)，與insertBulk相同：hook以之自開巢狀交易(如findOrCreate)者，本次呼叫失敗時其所寫者一併回復；
+於其上登記之afterCommit於insert返回前即執行，呼叫端其後回復亦不撤回；commit、rollback只及於該SAVEPOINT；讀不到呼叫端設於所給交易上之自訂屬性。須待呼叫端提交才執行者，於呼叫端自己之交易上登記afterCommit(R33)
+註: 單筆(以及上列不包交易之兩種方言，不分筆數)而已給option.transaction者，hook所得之options.transaction為所給交易之替身：連線、是否已結束、afterCommit、commit、rollback與讀取自訂屬性皆及於所給之交易，但不是同一物件且id不同，故不得以全等或id辨識，
+hook於其上設定之自訂屬性呼叫端亦讀不到；save、del、delAll，以及select與selectByPk之讀取類hook(如beforeFind)亦同(R33)
+註: 主鍵是否已存在以送入之主鍵值查詢，查詢不執行model之查詢類hook；主鍵欄有setter或於beforeCreate改寫主鍵者不在支援範圍
+註: 單筆之[reject即未寫入]不含INSERT之後才執行之hook(如afterCreate)拋錯者，此時該列已寫入；該hook拋UniqueConstraintError者(多筆時亦同)會被當成主鍵已存在而少計一筆
+註: n為輸入筆數即本次嘗試插入之基準，nInserted為實際插入筆數，全數已存在而nInserted為0屬正常結果
 註: 同批含重複主鍵時僅首筆計入nInserted，其餘視為已存在
 註: opt.autoGenPk為true(預設)時未帶有效主鍵者自動產生，為false時未帶有效主鍵即reject且同批皆不寫入
 註: 主鍵值依主鍵欄型別正規化後寫入(字串類主鍵欄之123存為'123')；型別不符(整數類主鍵欄給'012'等)即reject且同批皆不寫入，不以自動產生之主鍵取代
@@ -3033,7 +3052,7 @@ sequelize之Op Symbol、RegExp值、陣列值(請改用$in)、欄位層$and/$or�
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line1213">line 1213</a>
+        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line1807">line 1807</a>
     </li></ul></dd>
     
 
@@ -3400,7 +3419,9 @@ sequelize之Op Symbol、RegExp值、陣列值(請改用$in)、欄位層$and/$or�
 確無衝突時兩者之可觀察結果完全相同，差異僅於有衝突時顯現。</p>
 <p>註: n為輸入筆數即本次嘗試插入之基準；nInserted於成功時恆等於n，雖無額外資訊仍保留，
 令呼叫端得與insert共用同一段結果處理程式碼
-註: 不提供逐筆結果，故不出現ok為0與err；需要逐筆處置者改用insert
+註: 不提供逐筆結果，故不出現ok為0與err；需要跳過已存在者改用insert，需要逐筆處置者改用save
+註: 加密之sqlite(opt.useEncryption)不包交易，以單一語句寫入
+註: mssql遇死結之重做、提交已生效而回覆遺失、所給之交易或其外之任一層已結束、hook內須帶入options.transaction，皆同insert(R33)
 註: opt.autoGenPk為true(預設)時未帶有效主鍵者自動產生，為false時未帶有效主鍵即reject且同批皆不寫入
 註: 主鍵值依主鍵欄型別正規化後寫入(字串類主鍵欄之123存為'123')；型別不符(整數類主鍵欄給'012'等)即reject且同批皆不寫入
 註: DATE、DATEONLY欄之值換算後年份須在1–9999，範圍外或無效者(如new Date(8.64e15)、new Date(NaN)、不存在之日期字串或'…T24:00')即reject且同批皆不寫入，訊息為invalid data: date is not a valid time in years 1-9999 at [data[索引].欄名]，
@@ -3417,7 +3438,7 @@ mssql因綁定參數數量上限會由驅動層自動拆為多語句送出，實
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line1422">line 1422</a>
+        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line2026">line 2026</a>
     </li></ul></dd>
     
 
@@ -3743,7 +3764,9 @@ mssql因綁定參數數量上限會由驅動層自動拆為多語句送出，實
 註: n為主鍵命中筆數，值為0或1，命中(不論內容有無變更)或經插入而產生皆為1；nInserted與nModified恆同時出現
 註: [內容相同]之判定基準為將待寫入物件合併進現值後與現值相同，非待寫入物件與現值全等，
 故只給部份欄位且該些欄位值皆與現值相同時，合併結果等於現值，nModified為0
-註: 本筆失敗不中斷整批，該筆以ok為0並附err回報
+註: 所給之option.transaction或其外之任一層已提交或回復者整批reject，不寫入，不降為逐筆ok為0，error事件恰一次(R33)
+註: 本筆失敗不中斷整批，該筆以ok為0並附err回報；撞唯一約束者(sqlite另含CHECK、NOT NULL、觸發器)err為資料庫所給之訊息(model自訂unique.msg者為該文字)，取不到訊息者為unknown error
+註: 只比對與寫入自有可列舉之欄位，繼承之欄位(如類別原型上者)於新增與更新皆不寫入(R25)
 註: opt.autoGenPk為true(預設)時未帶有效主鍵者自動產生，為false時未帶有效主鍵即reject且同批皆不寫入
 註: 主鍵值依主鍵欄型別正規化(字串類主鍵欄之123即'123')；型別不符(整數類主鍵欄給'012'等)屬呼叫端未履行契約，整批reject且同批皆不寫入
 註: DATE、DATEONLY欄之值換算後年份須在1–9999，範圍外或無效者(如new Date(8.64e15)、new Date(NaN)、不存在之日期字串或'…T24:00')屬呼叫端未履行契約，整批reject且同批皆不寫入(含autoInsert為false而不會寫入者；不降為該筆ok為0)，
@@ -3758,7 +3781,7 @@ data或option不可讀者整批reject(invalid data: must be a readable value、i
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line1783">line 1783</a>
+        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line2381">line 2381</a>
     </li></ul></dd>
     
 
@@ -4049,7 +4072,7 @@ data或option不可讀者整批reject(invalid data: must be a readable value、i
                 </td>
             
 
-            <td class="description last"><p>輸入是否於儲存時發現原本無數據，則自動改以插入處理，預設為true</p></td>
+            <td class="description last"><p>輸入是否於儲存時發現原本無數據，則自動改以插入處理，預設為true，非布林值視為未給而用預設</p></td>
         </tr>
 
     
@@ -4143,7 +4166,7 @@ sequelize之Op Symbol、RegExp值、陣列值(請改用$in)、欄位層$and/$or�
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line943">line 943</a>
+        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line1505">line 1505</a>
     </li></ul></dd>
     
 
@@ -4479,7 +4502,7 @@ sequelize之Op Symbol、RegExp值、陣列值(請改用$in)、欄位層$and/$or�
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line1056">line 1056</a>
+        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line1625">line 1625</a>
     </li></ul></dd>
     
 
@@ -4805,7 +4828,7 @@ sequelize之Op Symbol、RegExp值、陣列值(請改用$in)、欄位層$and/$or�
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Wed Dec 23 2026 20:23:06 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Fri Dec 25 2026 18:50:41 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>

@@ -45,7 +45,7 @@ npm i w-orm-reladb
 
 ## 用法
 
-以下以 SQLite 為例,於本機建立 `./demo.sqlite` 與 `./demo-models/`,免任何前置服務。實例之方法為 `select(find, option)`、`selectByPk(pk, option)`、`insert(data, option)`、`insertBulk(data, option)`、`save(data, option)`、`del(data, option)`、`delAll(find, option)`、`createStorage()`、`genModelsByDB(option)`、`genModelsByTabs(fd, tabs, opt)`、`init()`、`genTransaction()`,並發出 `change`、`error` 事件。`genModelsByDB` 之資料庫種類、主機、埠、帳密與 SQLite 檔位置須於其 `option` 給定,不沿用建構時之 `opt.url`、`opt.storage`。
+以下以 SQLite 為例,於本機建立 `./demo.sqlite` 與 `./demo-models/`,免任何前置服務。實例之方法為 `select(find, option)`、`selectByPk(pk, option)`、`insert(data, option)`、`insertBulk(data, option)`、`save(data, option)`、`del(data, option)`、`delAll(find, option)`、`createStorage()`、`genModelsByDB(option)`、`genModelsByTabs(fd, tabs, opt)`、`init()`、`genTransaction()`,並發出 `change`、`error` 事件。`genModelsByDB` 之資料庫種類、主機、埠、帳密與 SQLite 檔位置須於其 `option` 給定,不沿用建構時之 `opt.url`、`opt.storage`。`opt.url` 內之帳號與密碼以百分比編碼書寫(`encodeURIComponent(password)`),見 [User name and password in `opt.url`](#user-name-and-password-in-opturl)。
 
 下例用 JSON 格式之 models(`modelType: 'json'`);預設之 `js` 格式為 CommonJS 模組,放在 `package.json` 為 `"type": "module"` 之專案內會載入失敗。
 
@@ -1936,6 +1936,22 @@ test()
 
 ## Behaviour and breaking changes
 
+### User name and password in `opt.url`
+
+Write the user name and the password percent-encoded; the constructor decodes both. The `pg` and `mongodb` drivers read their connection strings the same way:
+
+```alias
+let opt = {
+    url: `mssql://${encodeURIComponent(username)}:${encodeURIComponent(password)}@localhost:1433`,
+}
+```
+
+- Letters and digits stay as they are. `%`, `:` and `@` have to be encoded (`%25`, `%3A`, `%40`); other characters (`/`, `?`, `#`, `+`, a space, non-ASCII text) may be encoded.
+- The only `@` in the url is the one in front of the host, and the only `://` is the one after the database type. An encrypted sqlite url (`opt.useEncryption`) has no host and therefore no `@`: `sqlite://<user>:<password>`. The key of the file is `<user>:<password>` after decoding.
+- A user name or a password that cannot be decoded, or that contains a `NUL` character after decoding, an `@` too many or too few, and a second `://` make the constructor throw `invalid username or password in opt.url`. The message does not show the values.
+- The host and the port are not decoded. A sqlite url without `opt.useEncryption` uses no user name and no password; both are neither checked nor decoded.
+- `option.username` and `option.password` of `genModelsByDB` are not part of a url: give the plain values, they are **not** decoded.
+
 ### `insert` with `option.returnList`
 
 An aggregate count answers "how many rows were new", but not **which ones** — and the latter is what deduplication actually needs, when only new rows should trigger an expensive downstream action. Setting `returnList` hands back the per row verdict that `insert` already computes internally:
@@ -1952,25 +1968,65 @@ The switch is static: the shape is decided solely by the value you write at the 
 
 ### `insert` and `insertBulk`
 
-Both write rows that do not yet exist, and both return `{ n, nInserted, ok }`. They differ in what happens on a conflict, so `insertBulk` is **not** a faster `insert`:
+Both write rows that do not yet exist, both return `{ n, nInserted, ok }`, and both are all or nothing when you give them several rows. They differ in what happens when a primary key already exists, so `insertBulk` is **not** a faster `insert`:
 
 | Situation | `insert` | `insertBulk` |
 |---|---|---|
 | Primary key already exists | that row is skipped, the batch still returns `ok: 1` | the whole call **rejects, and not a single row is written** |
 | Duplicate primary keys inside one batch | only the first one counts toward `nInserted` | treated as a conflict, the whole call rejects |
+| Another constraint is violated (a unique column; on sqlite also `CHECK`, `NOT NULL` and triggers) | the whole call **rejects, and not a single row is written** (two exceptions, see below) | the same |
+| A row in the middle fails (validation, timeout, lost connection) | the whole call rejects and nothing is written (two exceptions, see below) | the same |
 | `nInserted` | rows actually inserted, `0 ≤ nInserted ≤ n` | equals `n` whenever the call succeeds |
 | Use it for | ordinary writes against a table that may already hold data | bulk import where no conflict is expected |
 
 With no conflict the two are indistinguishable, so you may swap them under that assumption — and if the assumption is wrong, `insertBulk` tells you by rejecting rather than silently skipping.
 
-`insertBulk` is considerably faster here, because `insert` has to write row by row to report an exact `nInserted` (measured on this machine, Windows 11 / Node 24 / sequelize 6):
+**What "already exists" means.** Only the primary key counts. After a conflict `insert` looks the key up, and a row that is outside the `defaultScope` of the model or that is soft deleted (`paranoid`) still occupies its key, so it is skipped as well. Any other conflict rejects with the error object of `sequelize`. Its `message` is often only `Validation error`; the cause given by the database is in `err.parent.message`:
 
-| Rows | sqlite `insert` → `insertBulk` | mssql `insert` → `insertBulk` |
-|---|---|---|
-| 1000 | 5549 ms → 25 ms (226x) | 6802 ms → 190 ms (36x) |
-| 5000 | 29825 ms → 50 ms (592x) | 44116 ms → 489 ms (90x) |
+```alias
+try {
+    await w.insert({ id: 'b', email: 'user@example.com' }) // the e-mail is already used by another row
+}
+catch (err) {
+    console.log(err.message) // Validation error
+    console.log(err.parent && err.parent.message) // SQLITE_CONSTRAINT: UNIQUE constraint failed: users.email
+}
+```
 
-The all-or-nothing guarantee is provided by a transaction, not by the batch statement alone: mssql splits a large batch into several statements because of its bind parameter limit, so without one an interrupted batch would leave earlier rows behind. When you pass `option.transaction`, a SAVEPOINT is used instead, so a failure rolls back only this call and leaves the rest of your transaction untouched.
+`insertBulk` is considerably faster, because `insert` has to write row by row to report an exact `nInserted`; a row that already exists costs `insert` a second statement, the look-up of its key. Measured on Windows 11 / Node 26 / sequelize 6 on a machine that was running other work, so read the ratios rather than the absolute times (median of 3 runs; 5000 rows on mssql: one run):
+
+| Rows | Case | sqlite | mssql |
+|---|---|---|---|
+| 1000 | `insert`, all rows new | 427 ms | 2579 ms |
+| 1000 | `insert`, all rows already exist | 1265 ms | 5917 ms |
+| 1000 | `insertBulk`, all rows new | 27 ms | 130 ms |
+| 5000 | `insert`, all rows new | 1900 ms | 11627 ms |
+| 5000 | `insert`, all rows already exist | 5899 ms | 32809 ms |
+| 5000 | `insertBulk`, all rows new | 73 ms | 915 ms |
+
+The all-or-nothing guarantee is provided by a transaction, not by the batch statement alone: mssql splits a large batch into several statements because of its bind parameter limit, so without one an interrupted batch would leave earlier rows behind. When you pass `option.transaction`, a SAVEPOINT is used instead, so a failure rolls back only this call and leaves the rest of your transaction untouched; whether it is committed stays your decision. The transaction you pass may itself be a nested one of `sequelize`. `insert` of a single row needs no transaction of its own: one statement is already all or nothing.
+
+What to know about these transactions:
+
+- **Let a call settle before you commit or roll back the transaction you passed to it.** Otherwise the call can reject half way and leave a part of its rows.
+- **A transaction that has ended is refused by every function that writes.** If the transaction in `option.transaction`, or any transaction it is nested in, has already been committed or rolled back, `insert` (one row or several), `insertBulk`, `save`, `del` and `delAll` reject before anything is changed, and the `error` event is emitted once (`commit has been called on this transaction(<id>), you can no longer use it`, or `rollback has been …`). `save` and `del` reject as a whole here; they do not report it row by row. `select` and `selectByPk` do not check the outer transactions.
+- **Rolling back a nested transaction that had a nested transaction of its own** goes back only to the start of the latest inner one, because `sequelize` 6 gives both the same savepoint name. This holds for every row written before that point, no matter who wrote it. Roll back the outermost transaction if all of it has to be undone.
+- **Two exceptions.** `insert` of several rows does not use a transaction on an encrypted sqlite file (`opt.useEncryption`, the driver does not support it) and on `postgres` (one failed statement invalidates the whole transaction there, so existing rows could not be skipped; not tested, use `w-orm-postgresql`). The rows before the failing one stay written in these two cases. `insertBulk` on an encrypted sqlite file is a single statement and stays all or nothing.
+- **Locks are held until the whole batch ends.** Others who write to the same sqlite file, or to the same range of an mssql table, wait, and fail when they reach the limits of [Waiting limits](#waiting-limits). Split very large batches.
+- **Deadlocks on mssql** (error 1205) are handled by doing the whole batch again, at most 3 times in total. Inside **your** transaction this is not possible: the server has rolled back all of it, so you have to redo the transaction yourself. `mysql` and `mariadb` were not tested and are not redone; nothing was written, so you can call again.
+- **A commit whose reply is lost** (the connection breaks at that moment) rejects although every row is written; nothing can tell the two cases apart. Calling `insert` again with the same primary keys is safe (the rows are skipped, `nInserted: 0`). If the keys were generated for you, look before you call again, because new keys would be generated.
+- **A commit that fails** (on sqlite `SQLITE_BUSY`, when another connection keeps a read open for longer than the waiting limit) writes nothing, and the connection of that transaction is closed, so you can call again. If the transaction is yours and its `commit()` fails, close the instance (`instance.close()`): its connection would keep the lock.
+- When a commit or a rollback fails, `sequelize` itself prints one line with `console.warn`. It does not pass through `opt.funLog`.
+- **The connection of the transaction is closed before the call returns** on sqlite. When no instance made by `init()` is open, the file can be moved or deleted right away. If the connection cannot be closed, because a hook has left a prepared statement open on `options.transaction.connection`, the call still returns its result and writes one diagnostic line `sequelize close failed`, but the file stays in use until the hook's own code finalizes the statement and closes that connection. When the connection belongs to a transaction of yours whose `commit()` or `rollback()` failed, finalizing the statement is enough: `instance.close()` then closes it. Called before that, `instance.close()` rejects with `SQLITE_BUSY`, and you have to call it once more after the statement is finalized. When your transaction ends successfully, finalize the statement **before** the transaction ends: otherwise closing its connection fails with an uncaught exception, and `instance.close()` does not close it later, so the hook has to close that connection itself. While such a statement is still reading, later writes to the file fail with `SQLITE_BUSY`, so the hook itself has to call `finalize()` on every statement it prepares.
+- **Hooks of the model** (`beforeCreate` and others) can run more than once for the same row, because a row or a batch may be tried again. Do not put an action into a hook that must happen only once.
+- **A hook that reads or writes the database** has to pass `options.transaction` (the second argument of the hook) to its own queries. The rows of a batch are written on another connection than the one `sequelize` uses for a query without a transaction, so such a query waits for the locks of the batch while the batch waits for the hook, until the [waiting limit](#waiting-limits) is reached and the whole call rejects (what the hook has written by itself before that stays). On sqlite a read does not wait, but it does not see the rows of the batch.
+- **A hook may open nested transactions** on `options.transaction` (`findOrCreate` of `sequelize` does so by itself), as deep as it likes. When the call rejects, what the hook wrote in them is undone together with the rows of the call; the exception is `insert` of a single row, `save`, `del` and `delAll`, which open no transaction of their own. When you roll back the nested transaction you passed to the call, what the hook wrote is undone as well; this includes the read hooks (`beforeFind`) of `select`, `selectByPk` and `save`.
+- **`options.transaction` inside a hook is not the object you passed** as `option.transaction`; your own object keeps its `id`, `name` and `savepoints`.
+  - `insert` of a single row, `save`, `del`, `delAll`, `select` and `selectByPk`: it is a stand-in for your transaction. Its connection, its state, `afterCommit`, `commit` and `rollback` are those of your transaction, and properties you have put on your transaction can be read from it. It has another `id`: do not recognize your transaction by `===` or by `id`, and do not store properties on it, because they do not reach your object. The same holds where a batch opens no savepoint: `insert` of several rows on `postgres`, and `insert` and `insertBulk` on an encrypted sqlite file.
+  - `insert` of several rows and `insertBulk`: it is the savepoint of that call. What a hook registers on it with `afterCommit` runs before the call returns, and a later rollback of your transaction does not take it back. `commit` and `rollback` end the savepoint only, and properties you have put on your transaction cannot be read from it. For work that has to wait for your commit, register `afterCommit` on your own transaction.
+- **A hook that throws after the row was written** (`afterCreate` and others) makes `insert` of a single row reject although the row stays, because no transaction is used there. If that hook throws a `UniqueConstraintError`, with one row or with several, the row is taken for one that already existed: the call resolves, the row stays and `nInserted` is one too low.
+- **The primary key has to be stored as you give it.** A setter on the primary key column, or a `beforeCreate` that rewrites the key, is not supported: the look-up of an existing key uses the value you passed.
+- **`PRIMARY KEY ON CONFLICT ROLLBACK`** (sqlite) is not supported by `insert` of several rows: a key conflict makes the database itself roll back the whole transaction, so the call may reject and leave a part of the rows.
 
 ### Closed instances
 
@@ -2172,9 +2228,36 @@ The scope of the atomicity guarantee, by range:
 | Single process — several parallel calls in one process | Yes **when `opt.useStable` is `true`** (the default) | A built-in queue that runs one operation at a time. |
 | Single process, with `opt.useStable` set to `false` | **No** | — |
 
+What you can rely on when two callers work at the same time (two processes, or two objects in one process):
+
+| Two callers | Result |
+|---|---|
+| both `insert` the same primary key | exactly one writes it, the other gets `nInserted: 0` |
+| both `insert` overlapping batches, also in opposite order | every key is written once and `nInserted` adds up to the number of keys. On sqlite one waits for the other. On mssql the database may choose one of them as a deadlock victim, and that batch is done again; after 3 deadlocks in a row the call rejects and has written nothing |
+| one `insert` meets an existing key, the other deletes that row before the look-up | the `insert` tries again and writes the row |
+| one is in the middle of an `insert` of several rows, the other reads | the reader never sees rows that are rolled back later. On mssql a reader may have to wait until the batch is committed |
+| one `save` has read a row, the other deletes it before the update | the `save` tries again and inserts the row (unless `autoInsert` is `false`) |
+| both `save` different columns of one row | both columns are kept; for the same column the later one wins. Versions are not compared |
+
+What is **not** guaranteed: whether `delAll` also removes a matching row that another caller inserts at the same moment. `save` and `del` work row by row, so when the connection breaks in the middle the call rejects and the rows handled before that moment stay saved or deleted; calling again with the same primary keys is safe. `delAll` can also reject after it has taken effect (a lost reply); calling it again is safe, but it also deletes matching rows that were added in between.
+
 **Do not issue parallel calls from one process while `opt.useStable` is `false`.** Each instance holds one shared connection, opened at the start of a call and closed at its end, so a second call running in parallel closes the connection the first one is still using. Measured on 30 parallel calls in a single process: sqlite raised `SQLITE_MISUSE: Database handle is closed` and rejected 12 of the batches, mssql reported `ConnectionManager.getConnection was called after the connection manager was closed!` as a per row failure; both ended with 29 of the 30 rows written, so writes are silently lost. Keep the default `true`, or serialize the calls yourself (for example `await` them one by one).
 
 Cross process was measured with 2 independent processes against the same 20 primary keys: `nInserted` summed to exactly 20 with 20 rows in the table, and with each process writing a different column to those keys all 40 operations returned `ok: 1` with both columns preserved on all 20 rows. sqlite was repeated over 6 rounds to rule out timing dependent `SQLITE_BUSY`. Platform: Windows 11, Node 24, sequelize 6, MSSQL 2022.
+
+### Waiting limits
+
+This package has no timeout option, because every wait already has a limit:
+
+| Wait | Limit | Source |
+|---|---|---|
+| mssql, connecting | 15 seconds | measured: rejects with `Failed to connect to … in 15000ms` |
+| mssql, one statement | 15 seconds, and 5 more seconds for the cancellation before the connection is dropped | default of `tedious` |
+| waiting for a connection of the pool | 60 seconds | default of `sequelize` |
+| sqlite, the file is locked by another connection | about 6 seconds per statement | measured: rejects with `SQLITE_BUSY: database is locked` after `sequelize` has tried several times |
+| `mysql`, `mariadb`, `postgres` | not measured | the drivers are not installed with this package |
+
+`save` and `del` work row by row: while a table or an sqlite file stays locked, each row waits for its own limit, so the total is a multiple of the number of rows (measured on sqlite: 3 rows, 19 seconds, each `ok: 0`). They do not stop at the first such row, because the lock may be released before the next one.
 
 ### Diagnostic output: `opt.logDetail`, `opt.funLog` and `opt.logging`
 
@@ -2188,6 +2271,8 @@ Everything this package prints goes through **one exit**: the shared diagnostic 
 
 **Errors handed back to you.** What a function rejects with, the message of the `error` event and the `err` of a failed row (`save`, `del`) come from the back end, the driver, a model file or a getter of your data more often than from this package. In those values the credentials (the password when it has at least 4 characters, `user:password`, the credentials of a connection string, the value of `PRAGMA key`) are replaced by `***`: such a value is then a masked **copy** (still `instanceof` the same class, with its other fields), a value without credentials is the original object. A user name on its own and storage paths are not masked there, so `err.path` stays usable. The messages written by this package itself (`invalid find: …`, `invalid data[0].id, …`, `can not import model: …`, `instance is closed, …`) are fixed words and are handed back unchanged.
 
+**These texts can contain data values.** Apart from the credentials, the `err` of a failed row and the text of the `error` event are the original text of the database, and `mssql` for example puts the value of the conflicting column into it (`The duplicate key value is (user@example.com)`). Decide for yourself what to do with it before you write it to a log or hand it to a front end, and never return it unchanged to a remote caller.
+
 **SQL records carry values.** `select`, `selectByPk`, `del` and `delAll` (and the read inside `save`) embed the values of the condition in the SQL text — `WHERE users.id = 'a@b.c'` — so the full SQL contains primary keys and column values. `insert`, `insertBulk` and the update of `save` use bind parameters (`$1`, `$2`, …) and the package keeps the sequelize option `logQueryParameters` off, so their values do not appear (checked on sqlite). That is why the full SQL is available only when you ask for it twice (`logging: true` together with `logDetail: true` or `funLog`), and why it is meant for debugging, not for production.
 
 What is printed by default:
@@ -2198,6 +2283,7 @@ What is printed by default:
 | a model cannot be imported (file missing or throwing, database unreachable) | `console.log({ state: 'error', msg: <the original error> })`, with file paths, driver text, host and login | `can not import model { cl: 'users', errType: 'Error' }`. **To see the original error, set `logDetail: true`** (or read it from `funLog`). The reject message `can not import model: …` is unchanged. |
 | `opt.logging: true` | sequelize wrote the full SQL with `console.log` | `sql { stmt: 'SELECT' }` per statement |
 | `sqlcipher` does not support transactions | a fixed line | the same fixed line |
+| closing the connection fails after `insert`, `insertBulk`, `save`, `del`, `delAll` or `createStorage` (versions after 1.1.103) | the call rejected, although the data was written | `sequelize close failed { mode: 'insert', errType: 'Error', errCode: 'ECONNRESET' }`; the call resolves |
 | the constructor throws for an invalid `opt.url` | `…, opt.url[mssql://user:password@host]` (the password in the message) | `…, opt.url[mssql://***]` (same prefix, same `Error`; only the scheme is shown; see the breaking changes below) |
 | `genModelsByTabs` | `generate file:  <path>`, `save file catch <error>` | `generate file: { name: 'users', type: 'js' }`, `save file catch { name: 'users', type: 'js', errType: 'Error', errCode: 'EISDIR' }` |
 | `genModelsByDB` (needs `w-auto-sequelize` 1.0.52 or later) | sequelize's default logger wrote the full SQL of every table-structure query with `console.log`; when the list of tables or the foreign keys could not be read, `console.error(err)` wrote the whole error and the models were still generated | nothing on success; with `logging: true` one `genModelsByDB sql { stmt: 'SELECT' }` per statement (stdout); on failure one `genModelsByDB tables catch { errType: 'SequelizeConnectionError', errCode: 'SQLITE_CANTOPEN' }` or `genModelsByDB foreign keys catch { … }` (stderr, as before); since `w-auto-sequelize` 1.0.53 the promise then **rejects** (see "Breaking changes: `genModelsByDB` rejects on failure") |
@@ -2533,6 +2619,41 @@ What did **not** change: the signatures and the return values of every function;
 | no column of the model is marked `primaryKey` and `opt.pk` names another column than `id` (for example `uid`) | the column `id` was taken as the primary key if the model had one; if it had none, `sequelize` added an `id` column that the table does not have and every query failed | the column named by `opt.pk` is taken as the primary key (in memory only, the model file is not written) |
 
 Nothing changes for a model that already marks a primary key, or when `opt.pk` is not given (`id`).
+
+### Breaking changes: constraints on `insert`, all or nothing, errors of failed rows (versions after 1.1.103)
+
+| What | Before | Now | What to do |
+|---|---|---|---|
+| `insert` of a new key that violates another constraint (unique column; on sqlite also `CHECK`, `NOT NULL`, trigger) | skipped, `ok: 1`, no `error` event | the call rejects and nothing is written | handle the rejection; the cause is in `err.parent.message`. On mssql a `UNIQUE` constraint accepts one `NULL` only: use a filtered unique index |
+| `insert` of several rows that fails half way | the rows before the failure stayed | nothing is written (not for encrypted sqlite and `postgres`) | drop clean-up code; split very large batches, since locks are held until the end |
+| a hook of the model that queries the database without `options.transaction`, during `insert` of several rows | the query ran between the rows | the rows are written in a transaction on another connection; the query waits for its locks and the whole call rejects at the waiting limit | pass `options.transaction` to every query inside a hook |
+| a transaction you manage yourself with `sequelize.query('BEGIN')`, and `insert` of several rows inside it | on sqlite the rows belonged to it | the rows are written on another connection: the call waits for your locks and rejects at the waiting limit; if you hold no lock yet, the rows are committed at once and your `ROLLBACK` does not undo them | use `genTransaction()` and pass `option.transaction` |
+| a primary key that a setter or `beforeCreate` rewrites, inserted again | skipped | not supported, the call rejects | give the final key yourself |
+| `insertBulk` with a nested transaction as `option.transaction` | rolling that transaction back afterwards left the rows of earlier calls in place; if it had already been committed, the call rejected and undid its rows | rolling it back undoes the rows of every call; if it has ended, the call rejects and changes nothing | remove work-arounds; do not use a transaction after it has ended |
+| `option.transaction` that is nested in a transaction which has already been committed or rolled back, in `insert` (one row or several), `insertBulk`, `save`, `del` and `delAll` | the call succeeded, and the rows were written to or deleted from the next outer transaction that was still open; if the outermost one had ended, sqlite rejected with `SQLITE_MISUSE: Database is closed` | the call rejects, the `error` event is emitted once and nothing is changed | start a new transaction after one of the outer ones has ended |
+| `save` or `del` with an `option.transaction` that has itself been committed or rolled back | resolved with `ok: 0` and an `err` for every row, one `error` event for each | the call rejects, one `error` event | handle the rejection |
+| `save` or `del` with an `option.transaction` that is not a transaction object (`{}`, a non-empty string, `true`) | resolved with `ok: 0` and an `err` for every row, one `error` event for each | the call rejects, one `error` event | pass the object of `genTransaction()`, or leave the option out |
+| `insert` (one row or several), `save`, `del` or `delAll` with an object that has the `connection` of a transaction but no `sequelize` (`{ connection }`) as `option.transaction` | the rows were written to or deleted from that connection | the call rejects, one `error` event and nothing is changed | pass the transaction itself: the object of `genTransaction()`, or of `transaction()` on the `sequelize` of the instance that `init()` gave you (`instance.mds.<table>.sequelize.transaction()`) |
+| `err` of a failed row of `save` or `del` | `Validation error` or `can not save data[k].id in 3 tries` | the message of the database, which can contain data values | do not compare the old texts; do not return the text unchanged to a remote caller |
+| an error without a message | `Error`, `null`, `[object Object]`, or an unrelated `TypeError` | `unknown error`, or the whole value as JSON when a hook throws a value that is not an `Error` | do not compare the old texts; for an `AggregateError` without a message the text is the messages of its `errors`, joined with `; ` (an `AggregateError` that has a message gives that message only) |
+| closing the connection fails after a write | the call rejected although the data was written | the call resolves; one diagnostic line `sequelize close failed` | read `opt.funLog` if you need to know |
+| a hook that leaves a prepared statement open on the connection of the transaction (sqlite), in `insertBulk` | the failure to close was thrown as an uncaught exception | the call returns its result; one diagnostic line `sequelize close failed` | finalize the statement in the hook |
+| a hook that opens a nested transaction on `options.transaction` (`findOrCreate` does), when `insertBulk` with your `option.transaction` rejects | a part of the rows, or of what the hook wrote, stayed in your transaction | nothing of the call stays | remove work-arounds |
+| `options.transaction` inside a hook of `insert` (a single row), `save`, `del` and `delAll`, when you pass `option.transaction` | the object you passed | a stand-in with another `id`; its connection, its state, `afterCommit`, `commit`, `rollback` and reading your own properties work as before | do not compare it with `===` or by `id`, and do not store properties on it |
+| `options.transaction` inside a hook of `insert` of several rows, when you pass `option.transaction` | the object you passed | the savepoint of the call, as in `insertBulk`: `afterCommit` registered on it runs before `insert` returns, and a later rollback of your transaction does not take it back; `commit` and `rollback` end the savepoint only; your own properties cannot be read from it | register `afterCommit` on your own transaction |
+| `options.transaction` inside a hook of `insertBulk`, when you pass `option.transaction` | the savepoint of the call, with the `id` of your transaction | the same savepoint, with another `id` | do not recognize your transaction by `id` |
+| `options.transaction` inside a read hook (`beforeFind`) of `select` and `selectByPk`, when you pass `option.transaction` | the object you passed; if the hook opened a nested transaction (`findOrCreate`), rolling back your own nested transaction afterwards left earlier rows in place | a stand-in with another `id`; rolling back undoes all of them | remove work-arounds; do not compare it with `===` or by `id` |
+| `save` of an object with inherited fields | the update wrote inherited fields | only own enumerable fields are written | copy the fields onto the object |
+| `option.autoInsert` that is not a boolean (`null`, `0`, `''`) | treated as `false` | the default `true` | pass `false` |
+| a port in `opt.url` that is not an integer from 1 to 65535 | accepted | the constructor throws `invalid port in opt.url` | correct the url |
+| a `%` in the user name or the password of `opt.url` | used as written | the user name and the password are percent-decoded; one that cannot be decoded makes the constructor throw `invalid username or password in opt.url` | write `%` as `%25`, also for an encrypted sqlite file; names and passwords of letters and digits only are not affected |
+| `@`, `:`, `/` and other special characters in the user name or the password of `opt.url` | `@` and `:` could not be used: the constructor threw, or read the host from the wrong place | every character can be used when it is written percent-encoded | build the url with `encodeURIComponent()` (see [User name and password in `opt.url`](#user-name-and-password-in-opturl)); values without `%` that worked before, non-ASCII ones included, do not change |
+| the url of an encrypted sqlite file (`opt.useEncryption`) with an `@` or a second `://`, for example `sqlite://user:abc@def`, `sqlite://user:abc@:` or `sqlite://user:abc://def` | accepted, and everything from the first `@` or the second `://` on was ignored without a notice: the file is encrypted with the password `abc` | the constructor throws `invalid username or password in opt.url` | open the file with the part in front of the `@` or of the second `://` (`sqlite://user:abc`), then change the key of the file yourself if you want the longer password |
+| `change` listeners that modify the result | the caller received the modified result | listeners receive a copy | return values from your own code |
+
+Smaller changes: credentials are replaced by `***` in the text of the `error` event also when the thrown value itself produces the text (`toJSON`, `toString`); the value the call rejects with is then the original object. The error for a transaction that has ended is now made by this package: its text ends with `you can no longer use it`, and it has no `sql` property. `can not save data[k].id in 3 tries` is still reported when the key exists but the row cannot be updated, for example a row outside the `defaultScope`. An `opt.modelType` other than `'js'` and `'json'` counts as not given, so the message about a missing model names the `.js` file that is really looked for. An `opt.url` with no `@`, or with more than one, is now reported as `invalid username or password in opt.url` instead of an invalid host or port; so is an `@` or a second `://` after the port (`mssql://user:password@host:1433@x`), which was ignored without a notice before, so that such a url could be used: remove everything after the port. When setting the key of an encrypted sqlite file fails, the connection is closed before the call rejects, so the file does not stay in use. When `genModelsByTabs` replaces a model file that is a hard link, the content under the other name stays as it was, and the detail of `save file catch` (`opt.logDetail`, `opt.funLog`) reads `operation failed (code EISDIR)` instead of the system text.
+
+What did **not** change: a primary key that already exists is skipped and never overwritten, duplicate keys inside one batch count once, `returnList` has the length and the order of the input, rows are written in the order of the input, `insertBulk` rejects on a key conflict, one failed row of `save` or `del` does not stop the others, and `select` and `selectByPk` still reject when closing the connection fails, return the same rows in the same order and leave it to `sequelize` to refuse a transaction that has ended.
 
 ## Documentation
 To view documentation or get support, visit [docs](https://yuda-lyu.github.io/w-orm-reladb/WOrm.html).

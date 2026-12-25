@@ -41,7 +41,7 @@ let cases = [
     ['url與storage', () => ({ url: URL_, storage: './x.sqlite' })],
     ['全部合法值', () => ({ ...GOOD })],
     ['型別全錯(各鍵皆補預設)', () => ({ url: URL_, db: 5, cl: '', fdModels: null, modelType: {}, logging: 'yes', pk: 0, autoGenPk: 'x', useStable: 1, storage: 7, useEncryption: 'y', logDetail: 'z', funLog: 5 })],
-    ['useEncryption為真', () => ({ url: URL_, useEncryption: true })],
+    ['useEncryption為真', () => ({ url: 'sqlite://u:p', useEncryption: true })],
     ['附加之無關鍵', () => ({ url: URL_, extra1: 1, [Symbol('s')]: 2 })],
 ]
 

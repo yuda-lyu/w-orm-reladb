@@ -18,13 +18,17 @@ import isearr from 'wsemi/src/isearr.mjs'
 import iseobj from 'wsemi/src/iseobj.mjs'
 import isbol from 'wsemi/src/isbol.mjs'
 import isnum from 'wsemi/src/isnum.mjs'
+import isstr from 'wsemi/src/isstr.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
+import iseint from 'wsemi/src/iseint.mjs'
+import cint from 'wsemi/src/cint.mjs'
 import arrHas from 'wsemi/src/arrHas.mjs'
 import pmSeries from 'wsemi/src/pmSeries.mjs'
 import pm2resolve from 'wsemi/src/pm2resolve.mjs'
 import pmQueue from 'wsemi/src/pmQueue.mjs'
 import chkOrmStr from 'wsemi/src/chkOrmStr.mjs'
 import chkReadable from 'wsemi/src/chkReadable.mjs'
+import getErrorMessage from 'wsemi/src/getErrorMessage.mjs'
 import getDiag from 'wsemi/src/getDiag.mjs'
 import getDiagSecrets from 'wsemi/src/getDiagSecrets.mjs'
 import maskDiagUrl from 'wsemi/src/maskDiagUrl.mjs'
@@ -51,6 +55,9 @@ const ERR_TYPES = ['SequelizeBaseError', 'SequelizeDatabaseError', 'SequelizeVal
 
 //SAFE_KEYS, 診斷摘要safe會用到之鍵(errType與errCode由wsemi恆含; 白名單外之鍵丟棄): stmt(sql敘述種類)、mode(操作別)、cl(表名)、name與type(genModelsByTabs之表名與檔案類型)
 const SAFE_KEYS = ['stmt', 'mode', 'cl', 'name', 'type']
+
+//TX, 交易替身記其本體之鍵(見viewTx)
+const TX = Symbol('tx')
 
 
 //放置於全域宣告, 若使用useStable=true才可於當創建多實例時仍能全域控管
@@ -129,7 +136,7 @@ let pickOpt = (optIn, k, isOk, def) => {
  * 注意: 主鍵只認自有可列舉之資料屬性(第569項, R25): 數據物件之主鍵欄(opt.pk)為繼承(原型鏈上，如Object.create({ id })之原型、類別原型上之get id()或資料屬性，不論繼承值之型別)或自有不可列舉者，一律視為[未帶]，
  * 與鍵不存在同處置：insert、insertBulk、save於opt.autoGenPk為true時補新主鍵(以Object.defineProperty設為自有可列舉之資料屬性，不用賦值，故原型之主鍵欄為frozen或僅有getter者亦可)、為false時整批reject(invalid data[索引].主鍵欄, autoGenPk is false)；
  * del該筆ok為0並附invalid data[索引].主鍵欄，不得刪除庫內與繼承值相同之列；save不得以繼承值更新同值之列，insert與insertBulk不得因繼承值而跳過、撞鍵或寫入以繼承值為主鍵之列。
- * 修前讀得繼承值即視為已帶而寫入、更新或刪除該值所指之列。自有可列舉者不變(含自有存取器於複製階段轉為資料屬性、自有主鍵遮蔽原型上之同名屬性)；非主鍵欄之繼承欄位不變；selectByPk收純量，不適用
+ * 修前讀得繼承值即視為已帶而寫入、更新或刪除該值所指之列。自有可列舉者不變(含自有存取器於複製階段轉為資料屬性、自有主鍵遮蔽原型上之同名屬性)；非主鍵欄之繼承欄位於新增與更新皆不寫入(save之更新亦只比對與寫入自有可列舉之欄位)；selectByPk收純量，不適用
  *
  * 注意: 讀取即拋錯之輸入(第557項, R23): 已撤銷之Proxy、Symbol.toStringTag或ownKeys陷阱拋錯之物件、成員為存取器而拋錯者，經wsemi之chkReadable分辨後依原失敗通道拒絕，訊息為固定詞彙invalid <名稱>: must be a readable value(不含原例外文字)：
  * 建構之opt與其成員(opt.url、db、cl、fdModels、modelType、pk、storage、autoGenPk、useStable、useEncryption、logging)同步throw(invalid opt、invalid opt.<成員>)，不被當成未給而改用預設；
@@ -141,17 +148,22 @@ let pickOpt = (optIn, k, isOk, def) => {
  * 注意: 建構時opt只讀不寫(第1204項, V9)：不新增、不改動、不刪除呼叫端opt之任何鍵(凍結、封存、禁止擴充、只有getter之鍵與Proxy之set陷阱皆不影響建構)；各鍵恰讀取一次(存取器不被多讀)，
  * 業務鍵(url至useEncryption)先於診斷選項(logDetail、funLog)讀取(V11)。opt為原始值(5、'abc'等)者維持原TypeError，null維持原Cannot read properties of null
  *
- * 注意: sqlite加密(opt.useEncryption)之PRAGMA key之帳號與密碼含單引號時，以兩個單引號轉義(第1204項, RD4)，不再使指令斷裂
+ * 注意: sqlite加密(opt.useEncryption)之PRAGMA key為opt.url內之帳號與密碼解碼後之值，含單引號時，以兩個單引號轉義(第1204項, RD4)，不再使指令斷裂
+ *
+ * 注意: 寫入函數(insert、insertBulk、save、del、delAll)與createStorage於資料庫操作完成後之關閉連線失敗，不改變已確定之結果，只輸出診斷(sequelize close failed)，不發出error事件；操作本身失敗者仍以原錯誤reject(R34)。
+ * select、selectByPk與呼叫端自行關閉實例者，關閉失敗仍為reject
+ *
+ * 注意: change事件所帶之結果為複本，訂閱函數改寫時不影響呼叫端所得之回傳值(R35)
  *
  * @class
  * @param {Object} [opt={}] 輸入設定物件，預設{}
- * @param {String} [opt.url='mssql://username:password@localhost:1433'] 輸入連接資料庫字串，資料庫可選'mssql'、'sqlite'、'mysql'、'mariadb'、'postgres'，預設'mssql://username:password@localhost:1433'。格式不合者建構時拋出Error(訊息前綴如invalid host in opt.url)，訊息內回顯之url只含scheme：scheme為上列五者之一時為'<scheme>://***'，其餘(含無://者)整段為***，不回顯主機、帳號與密碼(wsemi之maskDiagUrl)
+ * @param {String} [opt.url='mssql://username:password@localhost:1433'] 輸入連接資料庫字串，資料庫可選'mssql'、'sqlite'、'mysql'、'mariadb'、'postgres'，預設'mssql://username:password@localhost:1433'。埠號須為1至65535之整數(sqlite不檢)。帳號與密碼各以百分比編碼書寫(即encodeURIComponent(帳號)、encodeURIComponent(密碼)；純英數者不變)，本套件解碼後使用，主機與埠不解碼：密碼含@、:、/等字元者須編碼，含%者寫為%25；無法解碼、解碼後含NUL、帳號密碼與主機之間以外另有@(加密之sqlite無主機，故不得有@)、或資料庫種類之後另有://者，建構時拋出Error(訊息前綴invalid username or password in opt.url)。未加密之sqlite不使用帳密，不檢亦不解碼(R36)。格式不合者建構時拋出Error(訊息前綴如invalid host in opt.url、invalid port in opt.url)，訊息內回顯之url只含scheme：scheme為上列五者之一時為'<scheme>://***'，其餘(含無://者)整段為***，不回顯主機、帳號與密碼(wsemi之maskDiagUrl)
  * @param {String} [opt.storage='./worm.db'] 輸入為sqlite時，資料庫檔案所在位置字串，預設'./worm.db'。須為檔案路徑：含NUL字元(\0)、或恰為':memory:'者建構時拋出Error(訊息invalid opt.storage: string contains NUL、invalid opt.storage: must be a file path, an in-memory database is not supported，不回顯值)；含孤立代理碼元者亦拋出(invalid opt.storage: string contains lone surrogate)
  * @param {Boolean} [opt.useEncryption=false] 輸入為sqlite時是否使用加密套件[@journeyapps/sqlcipher]，型別為布林值，預設false，若是的話因依賴預設不安裝，得自行人工安裝
  * @param {String} [opt.db='worm'] 輸入使用資料庫名稱字串，預設'worm'
  * @param {String} [opt.cl='test'] 輸入使用資料表名稱字串，預設'test'
  * @param {String} [opt.fdModels='./models'] 輸入資料表設定檔所在資料夾字串，預設'./models'
- * @param {String} [opt.modelType='js'] 輸入資料表設定檔類型字串，可有'js'、'json'，預設'js'
+ * @param {String} [opt.modelType='js'] 輸入資料表設定檔類型字串，可有'js'、'json'(區分大小寫)，預設'js'，其他值視為未給而用預設
  * @param {Boolean} [opt.logging=false] 輸入是否紀錄實際執行的sql指令布林值，預設false。為true時預設只輸出敘述種類(如SELECT)，不輸出sql全文：select、selectByPk、del、delAll之where條件值為內嵌於sql內(含主鍵與欄位值)，需搭配opt.logDetail或opt.funLog才取得sql全文，有洩漏個資之風險，僅供除錯使用
  * @param {Boolean} [opt.logDetail=false] 輸入是否於console輸出遮罩後之細節布林值，預設false，型別錯誤者視同false。診斷輸出(console)預設只含固定標籤與不含個資之摘要(不含資料值、id、後端錯誤原文、路徑)；為true時console輸出(label, 細節)(訂閱函數之錯誤、model載入失敗之原文、opt.logging之sql全文如console.log('sql', sql全文)等)，有洩漏個資之風險，僅供除錯使用。連線字串、帳號、密碼與sqlite檔案路徑於細節皆以***遮罩。出口、遮罩與選項語意同wsemi之getDiag(規則見wsemi之R-DIAG-01)
  * @param {Function} [opt.funLog=null] 輸入診斷輸出函數(label, safe, detail)，預設無，型別錯誤者視同未給。給予時診斷輸出只交給它而不寫console：label為固定標籤字串，safe為不含個資之摘要物件(可能為undefined；鍵限stmt、mode、cl、name、type、errType、errCode)，detail為完整細節之遮罩拷貝(可能無此引數；連線字串、帳號、密碼與sqlite檔案路徑已以***遮罩；拷貝之形態與上限依wsemi之maskDiagCopy，不執行使用端程式)，供使用端遮罩後轉送。函數拋錯或回傳reject之promise皆被吞下，不影響各操作之結果
@@ -164,6 +176,9 @@ function WOrmReladb(opt = {}) {
     let ss
     let u
     let sequelize = null
+
+    //sqPrevs, 初始化失敗而已關閉之實例, 各記其初始化前之sequelize; 供初始化失敗時還原(見initSequelize)
+    let sqPrevs = new WeakMap()
 
 
     //optIn, 呼叫端所給之opt只讀不寫(第1204項V9): 各鍵恰讀一次(含存取器, V11), 結果寫入本套件自有之物件opt(本函數內與各函數所用之opt皆為此快照), 不新增、不改動、不刪除呼叫端opt之任何鍵
@@ -182,6 +197,9 @@ function WOrmReladb(opt = {}) {
     opt.cl = pickOpt(optIn, 'cl', isestr, 'test')
     opt.fdModels = pickOpt(optIn, 'fdModels', isestr, './models')
     opt.modelType = pickOpt(optIn, 'modelType', isestr, 'js')
+    if (!arrHas(opt.modelType, ['js', 'json'])) {
+        opt.modelType = 'js' //非預期之值('jsonn'、'JSON'等)視為未給而改用預設, 與importModels實際載入者一致, 令載入失敗之訊息指向實際要找之檔名
+    }
     opt.logging = (readOpt(optIn, 'logging') === true)
     opt.pk = pickOpt(optIn, 'pk', isestr, 'id')
     opt.autoGenPk = pickOpt(optIn, 'autoGenPk', isbol, true)
@@ -247,12 +265,17 @@ function WOrmReladb(opt = {}) {
 
 
     u = get(ss, 1, '') //另存給後面使用
+    let isCut = size(ss) > 2 //方言之後另有://, 其後之內容不在u內
 
 
-    //username, password
+    //username, password; 用到帳密者(sqlite僅加密時)其值以百分比編碼書寫, 各自解碼後使用(R36, 同pg與mongodb之驅動), 主機與埠不解碼
     let username
     let password
+    let useCred = dialect !== 'sqlite' || opt.useEncryption
     ss = split(u, '@')
+    if (useCred && (isCut || size(ss) !== (dialect === 'sqlite' ? 1 : 2))) { //未編碼之://與@使密碼被截短或主機取錯, 故://只容許於方言之後, @只容許為帳密與主機之分隔者(sqlite無主機而不得有)
+        throwUrlErr('invalid username or password in opt.url')
+    }
     u = get(ss, 1, '') //另存給後面使用
     ss = get(ss, 0, '')
     ss = split(ss, ':')
@@ -261,7 +284,18 @@ function WOrmReladb(opt = {}) {
     }
     username = get(ss, 0, '')
     password = get(ss, 1, '')
-    if (dialect !== 'sqlite' || (dialect === 'sqlite' && opt.useEncryption)) {
+    let credRaw = { username, password } //網址內所寫之形式, 供診斷輸出之秘密使用
+    if (useCred) {
+        try {
+            username = decodeURIComponent(username)
+            password = decodeURIComponent(password)
+        }
+        catch (err) {
+            throwUrlErr('invalid username or password in opt.url')
+        }
+        if (chkOrmStr(username) !== null || chkOrmStr(password) !== null) { //解碼後含NUL者, 驅動或SQL字串會截斷之
+            throwUrlErr('invalid username or password in opt.url')
+        }
         if (username === '') {
             throwUrlErr('invalid username in opt.url')
         }
@@ -281,9 +315,10 @@ function WOrmReladb(opt = {}) {
         if (!host) {
             throwUrlErr('invalid host in opt.url')
         }
-        if (!port) {
+        if (!iseint(port, { use: 'port' })) { //1至65535之整數; 未給者為null而不合
             throwUrlErr('invalid port in opt.url')
         }
+        port = cint(port) //換成整數才交sequelize: 驅動以parseInt取值, '1e3'會成為1
     }
 
 
@@ -302,7 +337,7 @@ function WOrmReladb(opt = {}) {
     }
     let optLog = mergeOptLog({ logging: false, logDetail: false, funLog: null }, { logging: opt.logging, logDetail: readDiag('logDetail'), funLog: readDiag('funLog') })
     let cfg = {
-        secrets: getDiagSecrets({ urls: [opt.url], username, password, paths: dialect === 'sqlite' ? [storageRaw, path.normalize(storageRaw), opt.storage] : [] }),
+        secrets: getDiagSecrets({ urls: [opt.url], username: [credRaw.username, username], password: [credRaw.password, password], paths: dialect === 'sqlite' ? [storageRaw, path.normalize(storageRaw), opt.storage] : [] }),
         patterns: ['pragmaKey'],
         codes: ['sqlite', 'mysql', 'mssql', 'sqlstate'],
         types: ERR_TYPES,
@@ -344,26 +379,82 @@ function WOrmReladb(opt = {}) {
 
 
     /**
-     * 取錯誤訊息字串，供逐筆結果之err欄位與error事件使用
+     * 取對外之錯誤訊息字串，error事件之文字與逐筆結果之err皆只由此組出(R7)
+     * 註: 拋出之值不限於Error(model之hook可拋任意值)，故經wsemi之getErrorMessage，於任何輸入皆不拋錯；取不到訊息者回傳固定詞彙unknown error
+     * 註: 外來值之文字一律經diag.mask(R-DIAG)：取文字時可能執行該值之toJSON或toString，所得文字不在diag.err之檢查範圍內；
+     * 固定詞彙(unknown error，以及own所指者)不遮，挖空固定字串可反推短密碼
      *
      * @ignore
-     * @param {Error|String} err 輸入錯誤物件或字串
+     * @param {*} err 輸入錯誤值
+     * @param {Boolean} [own=false] 輸入是否為本套件之固定詞彙或已遮罩之文字布林值，預設false
      * @returns {String} 回傳錯誤訊息字串
      */
-    function getErrMsg(err) {
-
-        //message
-        let message = get(err, 'message')
-        if (isestr(message)) {
-            return message
+    function getErrMsg(err, own = false) {
+        let msg = getErrorMessage(err)
+        if (msg === '') {
+            return 'unknown error'
         }
+        return own ? msg : diag.mask(msg)
+    }
 
-        return String(err)
+
+    /**
+     * 判定錯誤值是否為sequelize之某錯誤類別；判定交易物件者亦用之(見isTx)
+     * 註: 拋出之值為讀取即拋錯者(已撤銷之Proxy)時instanceof亦拋錯，視為否，令原錯誤值照其通道交出
+     *
+     * @ignore
+     * @param {*} err 輸入錯誤值
+     * @param {Function} cls 輸入錯誤類別
+     * @returns {Boolean} 回傳是否為該類別布林值
+     */
+    function isErrOf(err, cls) {
+        try {
+            return err instanceof cls
+        }
+        catch (e) {
+            return false
+        }
+    }
+
+
+    /**
+     * 判定錯誤值是否為mssql之死結(錯誤碼1205)
+     * 註: 讀取即拋錯之值視為否，理由同isErrOf
+     *
+     * @ignore
+     * @param {*} err 輸入錯誤值
+     * @returns {Boolean} 回傳是否為死結布林值
+     */
+    function isDeadlock(err) {
+        try {
+            return get(err, 'parent.number') === 1205
+        }
+        catch (e) {
+            return false
+        }
+    }
+
+
+    /**
+     * 取逐筆結果(save、del)之err欄位
+     * 註: sequelize對唯一約束(sqlite另含CHECK、NOT NULL、觸發器)之錯誤只給固定文字Validation error，看不出原因，故改取資料庫所給之訊息(err.parent)；
+     * model自訂unique.msg者其文字非該固定文字，維持不變；資料庫未給訊息者取err本身之訊息
+     *
+     * @ignore
+     * @param {*} err 輸入錯誤值
+     * @returns {String} 回傳錯誤訊息字串
+     */
+    function getRowErr(err) {
+        if (isErrOf(err, Sequelize.UniqueConstraintError) && err.message === 'Validation error' && getErrorMessage(err.parent) !== '') {
+            return getErrMsg(err.parent)
+        }
+        return getErrMsg(err)
     }
 
 
     /**
      * 發出change事件，訂閱函數拋錯不得影響本次操作之結果，故另包try並自行吞掉
+     * 註: 結果以複本交給訂閱函數，訂閱函數改寫時不影響呼叫端所得之回傳值；無訂閱者時不複製
      *
      * @ignore
      * @param {String} mode 輸入操作別字串
@@ -373,7 +464,9 @@ function WOrmReladb(opt = {}) {
      */
     function emitChange(mode, data, res) {
         try {
-            ee.emit('change', mode, data, res)
+            if (ee.listenerCount('change') > 0) {
+                ee.emit('change', mode, data, cloneDeep(res))
+            }
         }
         catch (err) {
             diag('change handler threw', { mode, ...diag.brief(err) }, () => err)
@@ -386,7 +479,8 @@ function WOrmReladb(opt = {}) {
      * 註: 事件僅為附加通知，所送出之資訊必另有正規管道——整批性錯誤經Promise.reject，逐筆失敗經該筆之err欄位
      * 註: 訂閱函數拋錯不得影響本次操作之結果，故另包try並自行吞掉
      * 註: 正常結果不得發出本事件，如insert全數已存在、save合併後內容相同、del主鍵未命中、selectByPk查無數據
-     * 註: err須為已處置之值(R-DIAG): 外來值已經diag.err(整批之outErr)或diag.mask(逐筆err), 本套件之固定詞彙原樣, 與reject之值或逐筆err同源; data為呼叫端之輸入, 屬回傳契約不遮罩
+     * 註: err須為已處置之值(R-DIAG): 外來值已經diag.err(整批之outErr)或為逐筆err, 本套件之固定詞彙原樣, 與reject之值或逐筆err同源; data為呼叫端之輸入, 屬回傳契約不遮罩
+     * 註: 字串者(逐筆err、model載入失敗之固定訊息、經diag.err之外來字串)與ownErr登記者不再遮罩; 其餘為外來之錯誤值, 其文字由getErrMsg遮罩
      *
      * @ignore
      * @param {String} mode 輸入操作別字串
@@ -396,7 +490,7 @@ function WOrmReladb(opt = {}) {
      */
     function emitError(mode, data, err) {
         try {
-            ee.emit('error', mode, data, getErrMsg(err))
+            ee.emit('error', mode, data, getErrMsg(err, isstr(err) || isOwnErr(err)))
         }
         catch (errEmit) {
             diag('error handler threw', { mode, ...diag.brief(errEmit) }, () => errEmit)
@@ -507,15 +601,406 @@ function WOrmReladb(opt = {}) {
 
 
     /**
-     * 判定是否為主鍵重複之錯誤
-     * 註: sequelize於mssql、sqlite、mysql、mariadb、postgres皆將唯一鍵衝突轉為UniqueConstraintError，故此判定與dialect無關
+     * 新增單筆，主鍵已存在者不寫入；insert與save之新增皆經此
+     * 註: 主鍵是否已存在只以主鍵查詢為準，不看錯誤內容：UniqueConstraintError亦來自其他唯一欄位(sqlite另含CHECK、NOT NULL、觸發器)，
+     * 而其fields於主鍵與他欄同時重複時只列其中一個，於mssql為約束名而非欄位名
+     * 註: 查詢不套用model之預設scope(unscoped)，並含已軟刪除者(paranoid:false)：兩者之主鍵皆仍在資料表內
+     * 註: 查詢不執行model之查詢類hook(hooks:false)：beforeFind加上條件者會查不到既有之主鍵，afterFind讀取其他欄位者會因只查主鍵欄而拋錯
+     * 註: 撞主鍵之後、查詢之前該列可能已被他方刪除，故查無主鍵時重試新增；次數用盡即拋最後一次之錯誤，此時原因為其他約束
      *
      * @ignore
-     * @param {Error} err 輸入錯誤物件
-     * @returns {Boolean} 回傳是否為主鍵重複錯誤布林值
+     * @param {Object} md 輸入資料表model物件
+     * @param {Object} v 輸入已補齊並正規化主鍵之數據物件
+     * @param {Object} setting 輸入sequelize之查詢設定物件，新增與查詢使用同一個交易
+     * @returns {Promise} 回傳Promise，resolve回傳是否已寫入布林值，主鍵已存在者為false，reject回傳錯誤訊息
      */
-    function isDupPkError(err) {
-        return err instanceof Sequelize.UniqueConstraintError
+    async function createOne(md, v, setting) {
+
+        //nTry, 新增之次數上限
+        let nTry = 3
+
+        for (let i = 1; ; i++) {
+            try {
+                await md.create(v, setting)
+                return true
+            }
+            catch (err) {
+
+                //check, 非約束衝突者往外拋
+                if (!isErrOf(err, Sequelize.UniqueConstraintError)) {
+                    throw err
+                }
+
+                //check, 主鍵已存在
+                let r = await md.unscoped().findOne({ ...setting, where: { [opt.pk]: get(v, opt.pk) }, attributes: [opt.pk], raw: true, paranoid: false, hooks: false })
+                if (r !== null) {
+                    return false
+                }
+
+                //check
+                if (i >= nTry) {
+                    throw err
+                }
+
+            }
+        }
+
+    }
+
+
+    /**
+     * 關閉sqlite交易之連線，並等到真正關閉；供自開之交易，與所給之交易已結束而連線仍留於連線表者(見resetTxUuid)
+     * 註: 每個sqlite交易各用一條連線。正常結束者sequelize雖呼叫其close但不等待完成，返回後檔案仍可能被占用(緊接著刪除或搬移會得EBUSY)；
+     * 提交或回復失敗者sequelize只向連線池銷毀該連線，而sqlite之連線不在池內、存於connectionManager.connections[交易id]，故未被關閉而鎖不放開，其後同一實例與他連線之寫入會全部SQLITE_BUSY
+     * 註: 對已關閉或關閉中之連線再呼叫close，sqlite3於其關閉完成後才回呼(帶SQLITE_MISUSE)，故兩種情形同一寫法
+     * 註: 關閉可能失敗(如hook於此連線上留有未finalize之陳述式，得SQLITE_BUSY)：sequelize所呼叫之close未給回呼，其失敗以error事件送出，未接者成為未捕捉例外；
+     * 且sqlite3於第一次關閉失敗之前已排入之close會停住而不回呼，直到對該連線有下一次操作(失敗之後才呼叫者照常回呼)。故先接error事件，回呼與事件任一先到即結束等待，並移除該接收函數
+     * 註: 排在本次之前者亦可能為關閉實例所送出之close(其失敗經自己之回呼而無error事件)，故等待期間定時以空等待(wait)推動該佇列；
+     * 等待期間連線表仍留該鍵而改放代替者，令其間關閉實例者等本次之結果：已關閉者即成功(再關一次會得SQLITE_MISUSE)，仍開啟者由其再關一次而得其錯誤；
+     * 若先移除該鍵，其間關閉實例者看不到該連線而回成功，關閉失敗時該連線即無人能關
+     * 註: 資料庫之結果此時已確定，故關閉失敗不改寫結果，只進診斷輸出一則，與closeAfterWrite同一標籤與形狀
+     * 註: 記憶體資料庫之連線為整個實例所共用，關閉即失去全部資料，不得關閉
+     *
+     * @ignore
+     * @param {Object} sq 輸入sequelize實例
+     * @param {Object} t 輸入已結束之交易物件
+     * @param {String} mode 輸入操作別字串
+     * @returns {Promise} 回傳Promise，恆resolve
+     */
+    async function closeTxConn(sq, t, mode) {
+        let c = t.connection
+        if (c.filename === ':memory:') {
+            return
+        }
+        let conns = sq.connectionManager.connections
+
+        //pmClosed, 落定為關閉之錯誤, 成功者為null或undefined
+        let pmClosed = new Promise((resolve) => {
+            let timer = setInterval(() => {
+                c.wait?.(() => {}) //推動佇列, 單元測試之替身可無此方法
+            }, 100)
+            let done = (e) => {
+                clearInterval(timer)
+                c.removeListener('error', done)
+                resolve(e)
+            }
+            c.once('error', done)
+            c.close(done)
+        })
+
+        //代替者, 只供sequelize關閉實例時呼叫其close
+        if (conns[t.id] === c) {
+            conns[t.id] = {
+                close: (cb) => {
+                    pmClosed.then(() => (c.open ? c.close(cb) : cb(null)))
+                },
+            }
+        }
+
+        let err = await pmClosed
+        delete conns[t.id]
+        if (err && err.code !== 'SQLITE_MISUSE') {
+            diagCloseFailed(mode, err)
+        }
+    }
+
+
+    /**
+     * 取交易物件之本體，非替身(見viewTx)者即其本身
+     *
+     * @ignore
+     * @param {*} x 輸入交易物件
+     * @returns {*} 回傳交易物件之本體
+     */
+    function rawTx(x) {
+        return get(x, TX, x)
+    }
+
+
+    /**
+     * 產生交易物件之替身，供傳給sequelize；五個寫入函數、select、selectByPk與runInTx皆不得以呼叫端之交易物件或所開之SAVEPOINT本身傳入(讀取者之例外見viewTxRead)
+     * 註: sequelize以<上一層之id>-sp-<上一層之savepoints個數>為巢狀交易之名稱，整棵交易樹共用最外層之id而各層各自計數，故會同名；且每開一層或回復一層，皆把上一層之name改為該層之名稱。
+     * 資料庫回復時只回到最近一個同名者，故model之hook以options.transaction自開巢狀交易時，會使本套件或呼叫端其後之回復留下先前之寫入
+     * 註: 替身另有自己之id、name與savepoints，hook所開者之編號與改名皆落在替身上，既不與呼叫端之交易樹同名，亦不改動之；上述前提於sequelize升版後是否成立由test/unit-insert-tx.test.mjs釘住
+     * 註: 其餘(connection、parent、options、afterCommit之登記等)以原型繼承沿用本體；finished讀寫皆轉至本體，
+     * 因hook可能自行結束該交易，mysql與mariadb之驅動層於死結時亦會對options.transaction設定之
+     *
+     * @ignore
+     * @param {*} transaction 輸入交易物件，未給交易者之值原樣回傳
+     * @returns {*} 回傳替身
+     */
+    function viewTx(transaction) {
+        if (!transaction) {
+            return transaction
+        }
+        let raw = rawTx(transaction)
+
+        //id, 由所屬方言產生而長度依方言(mssql之SAVEPOINT名稱上限為32字元); 所給者不是交易物件時於此拋錯, 屬整批性錯誤
+        let id = raw.sequelize.getQueryInterface().queryGenerator.generateTransactionId()
+
+        let view = Object.create(raw, {
+            finished: {
+                get: () => raw.finished,
+                set: (v) => {
+                    raw.finished = v
+                },
+            },
+        })
+        return Object.assign(view, {
+            [TX]: raw,
+            id,
+            name: raw.name,
+            savepoints: [],
+        })
+    }
+
+
+    /**
+     * 判定是否為sequelize之交易物件(含替身)
+     * 註: 使用端可能另裝有一份sequelize，由其所建之交易不是本套件所引用之Transaction之實例，故亦以該交易自己之sequelize所帶之Transaction判定；兩者之處置相同
+     * 註: 交易之淺複本、僅含connection或sequelize之物件視為否；讀取即拋錯之值(如陷阱拋錯之Proxy)亦視為否，見isErrOf
+     *
+     * @ignore
+     * @param {*} x 輸入任意值
+     * @returns {Boolean} 回傳是否為交易物件布林值
+     */
+    function isTx(x) {
+        if (isErrOf(x, Sequelize.Transaction)) {
+            return true
+        }
+        try {
+            return x instanceof x.sequelize.constructor.Transaction
+        }
+        catch (err) {
+            return false //沒有sequelize、其建構子不帶Transaction、讀取即拋錯者
+        }
+    }
+
+
+    /**
+     * 產生讀取函數所用之替身，供select與selectByPk傳給sequelize：讀取類hook(如beforeFind)亦可能以options.transaction自開巢狀交易，故與寫入函數同樣須給替身
+     * 註: 所給者本身已結束，或不是交易物件者，不產生替身而以本體交給sequelize，由其自行拒絕，錯誤訊息即為sequelize所給者；替身之id與所給者不同，會使該訊息所列之id不是呼叫端之交易
+     *
+     * @ignore
+     * @param {*} transaction 輸入呼叫端所給之交易物件
+     * @returns {*} 回傳替身，或所給者之本體
+     */
+    function viewTxRead(transaction) {
+        let raw = rawTx(transaction)
+        if (!isTx(raw) || raw.finished) {
+            return raw
+        }
+        return viewTx(raw)
+    }
+
+
+    /**
+     * 取呼叫端所給之交易與其外之各層，由所給者起至最外層；只走訪而不判斷是否已結束(見chkTxOpen)
+     *
+     * @ignore
+     * @param {*} transaction 輸入呼叫端所給之交易物件，無則null
+     * @returns {Array} 回傳各層之交易物件(本體)陣列，未給交易者為空陣列
+     */
+    function getTxLayers(transaction) {
+        let xs = []
+        for (let x = rawTx(transaction); x && xs.indexOf(x) < 0; x = rawTx(x.parent)) { //所給者不是交易物件時, 其parent可為任意值而循環
+            xs.push(x)
+        }
+        return xs
+    }
+
+
+    /**
+     * 取呼叫端所給之交易之最外層，供結束時還原連線之uuid(見resetTxUuid)
+     *
+     * @ignore
+     * @param {*} transaction 輸入呼叫端所給之交易物件，無則null
+     * @returns {Object|null} 回傳最外層之交易物件(本體)，未給交易者回傳null
+     */
+    function getTxRoot(transaction) {
+        return getTxLayers(transaction).pop() || null
+    }
+
+
+    /**
+     * 檢查呼叫端所給之交易仍可使用；所給者或其外之任一層已提交或回復者即拋錯
+     * 註: 五個寫入函數皆於入口經此，令其於任何寫入之前整批reject
+     * 註: sequelize只檢查所給者本身是否已結束，故其外層已結束而所給者未結束時仍可寫入，資料會落到呼叫端以為已結束之交易之外層
+     * 註: 已結束之交易使後續所有筆數皆失敗，依T4屬整批性錯誤，故save與del亦整批reject而不降為逐筆ok為0；select與selectByPk為唯讀，不經此
+     *
+     * @ignore
+     * @param {Object|null} transaction 輸入呼叫端所給之交易物件，無則null
+     * @returns {undefined} 無回傳值
+     */
+    function chkTxOpen(transaction) {
+        for (let x of getTxLayers(transaction)) {
+            if (x.finished) {
+                throw ownErr(`${x.finished} has been called on this transaction(${x.id}), you can no longer use it`) //訊息之開頭同sequelize對已結束之交易所給者
+            }
+        }
+    }
+
+
+    /**
+     * 將交易連線之uuid還原為最外層交易之id；五個寫入函數、select與selectByPk於落定之前皆經此，不論成敗
+     * 註: sequelize於開巢狀交易時把連線之uuid改為該巢狀交易之id，開在替身上者其id與最外層不同；
+     * sqlite於最外層結束時以uuid為鍵移除連線表內之連線，未還原者移除不到，其後關閉實例即因再次關閉該連線而失敗
+     * 註: 最外層已結束者(如hook或呼叫端於呼叫進行中結束，或驅動層於死結時結束)其連線可能已歸還連線池而為他人所用，不得改動；
+     * 只有sqlite之連線表仍以最外層之id存著同一條連線者才處置：
+     * uuid仍有值者，提交或回復尚在進行，還原為最外層之id而由sequelize自行釋放；
+     * uuid為undefined者，已以他鍵釋放(連線關閉中)，或提交、回復失敗而仍開啟並握鎖，此時sequelize不再處置該連線，故等其關閉並移除該鍵；
+     * 關閉失敗而仍開啟者(連線上留有未finalize之陳述式)放回連線表，令其後關閉實例時再關一次；只移除鍵而未關閉者，實例關閉時亦關不到該連線，鎖與檔案占用至行程結束
+     * 註: 例外: 同一次呼叫內於最外層結束之後，hook又以options.transaction開巢狀交易者，uuid再次有值而被視為尚在進行，不關閉亦不移除，該連線於關閉實例時才關閉
+     * 註: 所給者不是交易物件(空值以外)者，其connection屬呼叫端，不讀取亦不改動
+     * 註: 於finally內呼叫，拋錯會取代函數本身之結果或錯誤，故不得拋錯；關閉失敗只進診斷輸出(見closeTxConn)
+     *
+     * @ignore
+     * @param {*} root 輸入最外層之交易物件(本體)，未給交易者為null
+     * @param {String} mode 輸入操作別字串
+     * @returns {Promise} 回傳Promise，恆resolve
+     */
+    async function resetTxUuid(root, mode) {
+
+        //check
+        if (!isTx(root) || !root.connection) {
+            return
+        }
+
+        //c
+        let c = root.connection
+
+        //check, 未結束
+        if (!root.finished) {
+            c.uuid = root.id
+            return
+        }
+
+        //check, 已自連線表移除, 或非以連線表管理者
+        if (get(root, 'sequelize.connectionManager.connections', {})[root.id] !== c) {
+            return
+        }
+
+        //check, 提交或回復尚在進行
+        if (c.uuid !== undefined) {
+            c.uuid = root.id
+            return
+        }
+
+        await closeTxConn(root.sequelize, root, mode)
+
+        //check, 關閉失敗而仍開啟
+        if (c.open) {
+            root.sequelize.connectionManager.connections[root.id] = c
+        }
+
+    }
+
+
+    /**
+     * 於單一交易內執行寫入函數，成功即提交，失敗即回復並拋原錯誤；insert(多筆)與insertBulk皆經此
+     * 註: 呼叫端未給交易時自開；已給時以巢狀交易(SAVEPOINT)包覆，令回復範圍限於本次呼叫，提交與否仍由呼叫端決定
+     * 註: SAVEPOINT開在呼叫端所給交易之替身上，寫入函數所得者又為該SAVEPOINT之替身：其名稱於整棵交易樹中不重複，且不因hook另開巢狀交易而改變，故回復必回到本次呼叫之起點
+     * 註: 自開之交易為最外層者，回復時整個回復而與名稱無關，故不須替身
+     * 註: 開SAVEPOINT時sequelize把連線之uuid改為替身之id，故結束後(成敗皆然，含SAVEPOINT開不成者)還原為原值：所給者不是交易物件而帶sequelize者(如交易之淺複本)不經resetTxUuid，
+     * 未還原則呼叫端其後結束該交易時移除不到連線表之鍵，關閉實例即失敗；只還原由本次之替身所改者，其間已釋放(undefined)或已為他人所用者不動
+     * 註: mssql之死結(錯誤碼1205)已由伺服器回復整個交易，自開之交易可整批重做，至多3次；呼叫端所給之交易則整個作廢，只能由呼叫端重做
+     *
+     * @ignore
+     * @param {Object} md 輸入資料表model物件
+     * @param {Object|null} transaction 輸入呼叫端所給之交易之替身，無則null
+     * @param {String} mode 輸入操作別字串
+     * @param {Function} fun 輸入寫入函數，引數為含交易之查詢設定物件；重做時會再次執行
+     * @returns {Promise} 回傳Promise，resolve回傳寫入函數之結果，reject回傳錯誤訊息
+     */
+    async function runInTx(md, transaction, mode, fun) {
+
+        //isOwn, 呼叫端未給交易而自開者
+        let isOwn = !transaction
+
+        //isOwnConn, 須由本函數關閉其連線者; 呼叫端所給之交易其連線屬呼叫端, 不得關閉
+        let isOwnConn = isOwn && dialect === 'sqlite'
+
+        //nTry, 執行之次數上限
+        let nTry = isOwn && dialect === 'mssql' ? 3 : 1
+
+        //onErr, 接住連線關閉失敗之error事件: sequelize於提交、回復時即關閉連線, 而該二者於執行afterCommit之登記後才返回, 其間未接者會成為未捕捉例外; 其結果由closeTxConn取得
+        let onErr = () => {}
+
+        //c, uuid, 呼叫端所給之交易之連線與其原本之uuid
+        let c = isOwn ? null : transaction.connection
+        let uuid = get(c, 'uuid')
+
+        //ids, 所給之替身與SAVEPOINT之替身之id: 開SAVEPOINT與hook於其上開巢狀交易時, sequelize把連線之uuid改為其中之一
+        let ids = [get(transaction, 'id')]
+
+        try {
+            for (let i = 1; ; i++) {
+                let t = await md.sequelize.transaction(isOwn ? {} : { transaction })
+                let tv = isOwn ? t : viewTx(t) //傳給寫入函數者
+                ids.push(tv.id)
+                let r = null
+                let err = null
+                let isErr = false
+
+                try {
+                    r = await fun({ transaction: tv })
+                }
+                catch (e) {
+                    isErr = true
+                    err = e
+                }
+
+                //onErr, 每次執行掛一個, 連線關閉後移除; 使用端自己掛在該連線者不動
+                if (isOwnConn) {
+                    t.connection.on('error', onErr)
+                }
+
+                try {
+                    if (!isErr) {
+                        await t.commit()
+                    }
+                    else if (!t.finished) {
+                        await t.rollback()
+                    }
+                }
+                catch (e) {
+
+                    //check, 提交失敗者交易已結束而不可再回復; 回復失敗不取代原錯誤
+                    if (!isErr) {
+                        isErr = true
+                        err = e
+                    }
+
+                }
+
+                //closeTxConn, 不論成敗皆等連線關閉才返回
+                if (isOwnConn) {
+                    await closeTxConn(md.sequelize, t, mode)
+                    t.connection.removeListener('error', onErr)
+                }
+
+                //check
+                if (!isErr) {
+                    return r
+                }
+
+                //check, 死結
+                if (i < nTry && isDeadlock(err)) {
+                    continue
+                }
+
+                throw err
+            }
+        }
+        finally {
+
+            //還原連線之uuid
+            if (c && ids.includes(c.uuid)) {
+                c.uuid = uuid
+            }
+
+        }
+
     }
 
 
@@ -560,12 +1045,12 @@ function WOrmReladb(opt = {}) {
     function isBatchLevelError(err) {
 
         //check, sequelize之連線層錯誤家族
-        if (err instanceof Sequelize.ConnectionError) {
+        if (isErrOf(err, Sequelize.ConnectionError)) {
             return true
         }
 
-        //msg
-        let msg = getErrMsg(err)
+        //msg, 只供比對而不對外, 故取未遮罩者(密碼恰為比對文字之一部分時, 遮罩會使其對不上)
+        let msg = getErrorMessage(err)
 
         //check
         if (msg.indexOf('connection manager was closed') >= 0) {
@@ -777,6 +1262,8 @@ function WOrmReladb(opt = {}) {
     /**
      * 初始化sequelize
      *
+     * 註: 初始化失敗(建構、加密設定、整理models等拋錯)者只關閉本次所建之實例並還原sequelize，呼叫端先前以本函數取得之實例與同時進行之其他呼叫皆不受影響；匯入model失敗者不拋錯而以回傳之err交出，其實例由呼叫本函數者關閉
+     *
      * @memberOf WOrmReladb
      * @param {Boolean} [sync=false] 輸入當importModels匯入models時是否使用同步方式，將models資料變更至資料庫當中，此功能提供給createStorage之用
      * @returns {Promise} 回傳Promise，resolve代表關閉成功，reject回傳錯誤訊息
@@ -817,36 +1304,67 @@ function WOrmReladb(opt = {}) {
             optSeq.dialectModulePath = '@journeyapps/sqlcipher' //sqlite加密版
         }
 
-        //sequelize, 建構(缺少驅動等同步拋出)與sqlite加密設定之例外為外來值(加密設定失敗之錯誤含PRAGMA key敘述, 即帳號:密碼), 經diag.err後拋出(R-DIAG);
+        //mds
+        let mds = null
+
+        //sq, 本次所建之實例; 加密設定須等待, 其間sequelize可能已被同時進行之另一次初始化換掉或被關閉而為null, 故本函數一律以sq操作
+        let sq = null
+
+        //sequelizeOld, 先前init所得而可能仍由呼叫端持有者
+        let sequelizeOld = sequelize
+
+        //建構(缺少驅動等同步拋出)與sqlite加密設定之例外為外來值(加密設定失敗之錯誤含PRAGMA key敘述, 即帳號:密碼), 經diag.err後拋出(R-DIAG);
         //init之reject與各函數之整批reject皆源於此, 由各函數之outErr再經diag.err時已無憑證而回原物件
         try {
-            sequelize = new Sequelize(opt.db, username, password, optSeq)
+            sq = new Sequelize(opt.db, username, password, optSeq)
+            sequelize = sq
             if (opt.useEncryption && dialect === 'sqlite') {
-                await sequelize.query('PRAGMA cipher_compatibility = 4') //設置sqlite密鑰相容性
-                await sequelize.query(getPragmaKeySql(username, password)) //設置slqite密碼為${username}:${password}, 為使用者名稱與密碼用冒號分隔, 其中單引號改為兩個單引號(SQL字串字面值之跳脫, 第1204項RD4)
+                await sq.query('PRAGMA cipher_compatibility = 4') //設置sqlite密鑰相容性
+                await sq.query(getPragmaKeySql(username, password)) //設置slqite密碼為${username}:${password}, 為使用者名稱與密碼用冒號分隔, 其中單引號改為兩個單引號(SQL字串字面值之跳脫, 第1204項RD4)
             }
+
+            //importModels, model完全沒有主鍵設定時以opt.pk欄為主鍵(只於記憶體內補上), 否則sequelize無法匯入(有id欄)或自行加上資料表所無之id欄(無id欄); 其錯誤只進診斷輸出之細節, 對外為本套件之固定訊息err
+            let r = await pm2resolve(importModels)(opt.fdModels, sq, opt.cl, { sync, type: opt.modelType, pk: opt.pk })
+
+            //check
+            if (r.state === 'error') {
+                diag('can not import model', { cl: opt.cl, ...diag.brief(r.msg) }, () => r)
+                err = `can not import model: ${opt.cl}, need to use genModelsByDB, genModelsByTabs or create ${opt.cl}.${opt.modelType}`
+            }
+
+            //mds
+            mds = r.msg
+
+            //model自身指定whereMergeStrategy時以model選項為準而蓋過上列define預設(scope又被覆寫或丟棄), 故匯入後一律設為'and'(R16)
+            if (err === null) {
+                for (let md of Object.values(mds)) {
+                    md.options.whereMergeStrategy = 'and'
+                }
+            }
+
         }
         catch (errSeq) {
-            throw diag.err(errSeq)
-        }
 
-        //importModels, model完全沒有主鍵設定時以opt.pk欄為主鍵(只於記憶體內補上), 否則sequelize無法匯入(有id欄)或自行加上資料表所無之id欄(無id欄); 其錯誤只進診斷輸出之細節, 對外為本套件之固定訊息err
-        let r = await pm2resolve(importModels)(opt.fdModels, sequelize, opt.cl, { sync, type: opt.modelType, pk: opt.pk })
+            //check, 建構失敗者無新實例; 其餘只關閉sq, 加密設定失敗時其連線已開啟, 不關閉則檔案被占用
+            if (sq !== null) {
 
-        //check
-        if (r.state === 'error') {
-            diag('can not import model', { cl: opt.cl, ...diag.brief(r.msg) }, () => r)
-            err = `can not import model: ${opt.cl}, need to use genModelsByDB, genModelsByTabs or create ${opt.cl}.${opt.modelType}`
-        }
+                //還原, 只於sequelize仍為sq時; 還原所得者亦已失敗(同時進行之另一次初始化)時續往前取, 不留下已關閉者
+                sqPrevs.set(sq, sequelizeOld)
+                while (sqPrevs.has(sequelize)) {
+                    sequelize = sqPrevs.get(sequelize)
+                }
 
-        //mds
-        let mds = r.msg
+                //closeSq
+                try {
+                    await closeSq(sq)
+                }
+                catch (err) {
+                    diagCloseFailed('init', err)
+                }
 
-        //model自身指定whereMergeStrategy時以model選項為準而蓋過上列define預設(scope又被覆寫或丟棄), 故匯入後一律設為'and'(R16)
-        if (err === null) {
-            for (let md of Object.values(mds)) {
-                md.options.whereMergeStrategy = 'and'
             }
+
+            throw diag.err(errSeq)
         }
 
         return {
@@ -860,29 +1378,73 @@ function WOrmReladb(opt = {}) {
 
 
     /**
-     * 關閉sequelize
-     *
+     * 關閉指定之sequelize實例
      * 註: sqlite之storage無法開啟(資料夾、檔名超長、無權限、路徑非法等SQLITE_CANTOPEN)時，sequelize仍把開啟失敗之Database留在連線表，其close()永不回呼而使sequelize.close()永不settle(各函數隨之永不settle)；
      * 故sqlite於close前先移除未開啟之Database(dropUnopenedConn，R19)，使開啟失敗之錯誤得以既有通道交出
+     *
+     * @ignore
+     * @param {Object} sq 輸入sequelize實例
+     * @returns {Promise} 回傳Promise，resolve代表關閉成功，reject回傳錯誤訊息
+     */
+    async function closeSq(sq) {
+        try {
+            if (dialect === 'sqlite') {
+                dropUnopenedConn(sq)
+            }
+            await sq.close()
+        }
+        catch (err) {
+            throw diag.err(err) //驅動之關閉錯誤為外來值(R-DIAG); 各函數之finally、init回傳之close與initSequelize失敗時皆經此
+        }
+    }
+
+
+    /**
+     * 輸出關閉失敗之診斷，用於關閉失敗不得改寫結果或取代原錯誤之處
+     *
+     * @ignore
+     * @param {String} mode 輸入操作別字串
+     * @param {*} err 輸入關閉失敗之錯誤值
+     * @returns {undefined} 無回傳值
+     */
+    function diagCloseFailed(mode, err) {
+        diag('sequelize close failed', { mode, ...diag.brief(err) }, () => err)
+    }
+
+
+    /**
+     * 關閉sequelize
      *
      * @memberOf WOrmReladb
      * @returns {Promise} 回傳Promise，resolve代表關閉成功，reject回傳錯誤訊息
      */
     async function closeSequelize(from) {
         if (sequelize !== null) {
-            try {
-                if (dialect === 'sqlite') {
-                    dropUnopenedConn(sequelize)
-                }
-                await sequelize.close()
-            }
-            catch (err) {
-                throw diag.err(err) //驅動之關閉錯誤為外來值(R-DIAG); 各函數之finally與init回傳之close皆經此
-            }
+            await closeSq(sequelize)
             //console.log(from, 'sequelize.close()')
         }
         sequelize = null
         //console.log(from, 'sequelize = null')
+    }
+
+
+    /**
+     * 寫入函數與createStorage結束時關閉sequelize，關閉失敗只進診斷輸出
+     * 註: 此時資料庫之結果已確定，若以關閉之錯誤reject，呼叫端會誤判為未寫入而重做；操作本身失敗者，原錯誤亦不得被關閉之錯誤取代
+     * 註: select、selectByPk與呼叫端自行關閉實例者不經此，關閉失敗仍為reject
+     *
+     * @ignore
+     * @param {String} mode 輸入操作別字串
+     * @returns {Promise} 回傳Promise，恆resolve
+     */
+    async function closeAfterWrite(mode) {
+        try {
+            await closeSequelize(mode)
+        }
+        catch (err) {
+            sequelize = null
+            diagCloseFailed(mode, err)
+        }
     }
 
 
@@ -967,8 +1529,11 @@ function WOrmReladb(opt = {}) {
         //si
         let si = instance
 
-        //inited, 本次呼叫是否已進入initSequelize(僅此時finally才關閉sequelize; 預檢失敗於其前者不得關閉呼叫端先前持有之連線)
+        //inited, 本次呼叫是否已完成初始化(僅此時finally才關閉sequelize; 預檢失敗於其前者與初始化失敗者皆不得關閉呼叫端先前持有之連線, 後者所建之實例已由initSequelize關閉)
         let inited = false
+
+        //txRoot, 所給之交易之最外層, 供落定前還原其連線之uuid
+        let txRoot = null
 
         try {
 
@@ -978,10 +1543,10 @@ function WOrmReladb(opt = {}) {
             //chkFindShape, 條件形狀不合法者(系列白名單, R11)於載入model與建立sequelize實例之前即拋錯: 不連線、不送出任何SQL, reject並發出error事件; 其後只使用檢核後之複本
             let fd = chkFindShape(find)
 
-            //initSequelize, 內部自動初始化須在try內: 其例外(如驅動缺失)與si.err同屬整批性錯誤, 方能於reject前發出error事件, 已建構之sequelize亦由finally關閉
+            //initSequelize, 內部自動初始化須在try內: 其例外(如驅動缺失)與si.err同屬整批性錯誤, 方能於reject前發出error事件, model匯入失敗者其sequelize由finally關閉
             if (instance === null) {
-                inited = true
                 si = await initSequelize()
+                inited = true
             }
 
             //check, 連線或匯入models失敗影響本次操作之全部數據, 屬整批性錯誤
@@ -1001,7 +1566,8 @@ function WOrmReladb(opt = {}) {
                 raw: true,
             }
             if (transaction !== null) {
-                setting.transaction = transaction
+                txRoot = getTxRoot(transaction)
+                setting.transaction = viewTxRead(transaction) //令讀取類hook以options.transaction所開之巢狀交易不影響呼叫端之交易樹(R33)
             }
 
             //findAll, 恆回傳陣列, 無符合數據為空陣列
@@ -1016,6 +1582,9 @@ function WOrmReladb(opt = {}) {
             res = outErr(err, si) //外來值經diag.err, 本套件之固定詞彙原樣; reject之值與error事件同源
         }
         finally {
+
+            //resetTxUuid
+            await resetTxUuid(txRoot, 'select')
 
             //closeSequelize
             if (instance === null && inited) { //內部自動初始化得close
@@ -1102,14 +1671,21 @@ function WOrmReladb(opt = {}) {
         //si
         let si = instance
 
+        //inited, 本次呼叫是否已完成初始化(僅此時finally才關閉sequelize; 初始化失敗者所建之實例已由initSequelize關閉, 不得關閉呼叫端先前持有之連線)
+        let inited = false
+
+        //txRoot, 所給之交易之最外層, 供落定前還原其連線之uuid
+        let txRoot = null
+
         try {
 
             //check, 實例已關閉屬整批性錯誤, 於入口快速失敗
             procClosed(instance)
 
-            //initSequelize, 內部自動初始化須在try內: 其例外(如驅動缺失)與si.err同屬整批性錯誤, 方能於reject前發出error事件, 已建構之sequelize亦由finally關閉
+            //initSequelize, 內部自動初始化須在try內: 其例外(如驅動缺失)與si.err同屬整批性錯誤, 方能於reject前發出error事件, model匯入失敗者其sequelize由finally關閉
             if (instance === null) {
                 si = await initSequelize()
+                inited = true
             }
 
             //check
@@ -1133,7 +1709,8 @@ function WOrmReladb(opt = {}) {
                     raw: true,
                 }
                 if (transaction !== null) {
-                    setting.transaction = transaction
+                    txRoot = getTxRoot(transaction)
+                    setting.transaction = viewTxRead(transaction) //令讀取類hook以options.transaction所開之巢狀交易不影響呼叫端之交易樹(R33)
                 }
 
                 //findOne
@@ -1157,8 +1734,11 @@ function WOrmReladb(opt = {}) {
         }
         finally {
 
+            //resetTxUuid
+            await resetTxUuid(txRoot, 'selectByPk')
+
             //closeSequelize
-            if (instance === null) { //內部自動初始化得close
+            if (instance === null && inited) { //內部自動初始化得close
                 await closeSequelize('selectByPk')
             }
 
@@ -1179,6 +1759,20 @@ function WOrmReladb(opt = {}) {
      *
      * 由資料庫於主鍵之唯一約束上原子完成[檢查主鍵不存在]與[寫入]，併發時同一主鍵僅有一次成功
      *
+     * 註: 只有主鍵已存在者才跳過(含model之defaultScope以外、與已軟刪除而仍在資料表內者)；其他約束之衝突(如他欄之唯一約束、CHECK、NOT NULL、觸發器)為整批reject且同批皆不寫入，
+     * reject之值為sequelize之錯誤物件，資料庫所給之原因在err.parent.message(R32)
+     * 註: 多筆時全有全無(R33)：於單一交易內寫入，任一筆失敗即回復本次呼叫；已給option.transaction者以巢狀交易(SAVEPOINT)包覆，只回復本次呼叫而不影響交易內先前之寫入，提交與否由呼叫端決定。
+     * 例外: postgres與加密之sqlite(opt.useEncryption)不包交易，逐筆自動提交，中途失敗時其前各筆已寫入(以相同主鍵重試即可)
+     * 註: 所給之option.transaction或其外之任一層已提交或回復者，不分筆數一律整批reject，不寫入，error事件恰一次(R33)
+     * 註: mssql遇死結(錯誤碼1205)時，本函數自開之交易整批重做，至多3次；於呼叫端所給之交易內者不重做，整個交易已由伺服器回復，須由呼叫端重做
+     * 註: 提交已生效而回覆遺失(如提交當下斷線)者亦為reject，此時各筆可能已寫入；以相同主鍵重試不會重複，由本函數自動產生主鍵者則會
+     * 註: 多筆時之交易在另一條連線上：model之hook內自行讀寫資料庫者須帶入options.transaction，自行以sequelize.query('BEGIN')管理交易者須改以option.transaction傳入，否則互等對方之鎖至逾時而整批reject
+     * 註: 多筆時hook所得之options.transaction為本次呼叫之SAVEPOINT(未給option.transaction者為本函數自開之交易)，與insertBulk相同：hook以之自開巢狀交易(如findOrCreate)者，本次呼叫失敗時其所寫者一併回復；
+     * 於其上登記之afterCommit於insert返回前即執行，呼叫端其後回復亦不撤回；commit、rollback只及於該SAVEPOINT；讀不到呼叫端設於所給交易上之自訂屬性。須待呼叫端提交才執行者，於呼叫端自己之交易上登記afterCommit(R33)
+     * 註: 單筆(以及上列不包交易之兩種方言，不分筆數)而已給option.transaction者，hook所得之options.transaction為所給交易之替身：連線、是否已結束、afterCommit、commit、rollback與讀取自訂屬性皆及於所給之交易，但不是同一物件且id不同，故不得以全等或id辨識，
+     * hook於其上設定之自訂屬性呼叫端亦讀不到；save、del、delAll，以及select與selectByPk之讀取類hook(如beforeFind)亦同(R33)
+     * 註: 主鍵是否已存在以送入之主鍵值查詢，查詢不執行model之查詢類hook；主鍵欄有setter或於beforeCreate改寫主鍵者不在支援範圍
+     * 註: 單筆之[reject即未寫入]不含INSERT之後才執行之hook(如afterCreate)拋錯者，此時該列已寫入；該hook拋UniqueConstraintError者(多筆時亦同)會被當成主鍵已存在而少計一筆
      * 註: n為輸入筆數即本次嘗試插入之基準，nInserted為實際插入筆數，全數已存在而nInserted為0屬正常結果
      * 註: 同批含重複主鍵時僅首筆計入nInserted，其餘視為已存在
      * 註: opt.autoGenPk為true(預設)時未帶有效主鍵者自動產生，為false時未帶有效主鍵即reject且同批皆不寫入
@@ -1262,13 +1856,23 @@ function WOrmReladb(opt = {}) {
         //si
         let si = instance
 
-        //inited, 本次呼叫是否已進入initSequelize(僅此時finally才關閉sequelize; 預檢失敗於其前者不得關閉呼叫端先前持有之連線)
+        //inited, 本次呼叫是否已完成初始化(僅此時finally才關閉sequelize; 預檢失敗於其前者與初始化失敗者皆不得關閉呼叫端先前持有之連線, 後者所建之實例已由initSequelize關閉)
         let inited = false
+
+        //txRoot, 所給之交易之最外層, 供落定前還原其連線之uuid
+        let txRoot = null
 
         try {
 
             //check, 實例已關閉屬整批性錯誤, 於入口快速失敗
             procClosed(instance)
+
+            //check, 所給之交易其任一層已結束亦屬整批性錯誤, 於任何寫入之前拒絕
+            chkTxOpen(transaction)
+            txRoot = getTxRoot(transaction)
+
+            //viewTx, 其後一律以替身傳給sequelize, 令hook以options.transaction所開之巢狀交易不影響呼叫端之交易樹(R33)
+            transaction = viewTx(transaction)
 
             //chkWf, 主鍵與資料之字串良構(孤立代理碼元、主鍵之NUL)逐筆檢核(R13): 先於連線、model載入與任何寫入, 檢查之物件即cloneDeep後之複本且其後只使用該複本;
             //任一筆不合格即整批拋出(以索引最小者為準)而不寫入任何一筆, 不隨autoGenPk改變, 不以自動產生之主鍵取代不合格之主鍵;
@@ -1279,10 +1883,10 @@ function WOrmReladb(opt = {}) {
                 throw ownErr(bads[iBad])
             }
 
-            //initSequelize, 內部自動初始化須在try內: 其例外(如驅動缺失)與si.err同屬整批性錯誤, 方能於reject前發出error事件, 已建構之sequelize亦由finally關閉
+            //initSequelize, 內部自動初始化須在try內: 其例外(如驅動缺失)與si.err同屬整批性錯誤, 方能於reject前發出error事件, model匯入失敗者其sequelize由finally關閉
             if (instance === null) {
-                inited = true
                 si = await initSequelize()
+                inited = true
             }
 
             //check
@@ -1318,26 +1922,21 @@ function WOrmReladb(opt = {}) {
                 setting.transaction = transaction
             }
 
-            //create, 逐筆插入以取得精確之nInserted
+            //ins, 逐筆新增以取得精確之nInserted, 主鍵已存在者跳過, 其餘錯誤往外拋
             //註: 不採bulkCreate配合ignoreDuplicates, 因mssql未宣告該能力而選項會被靜默忽略仍撞唯一約束,
             //且bulkCreate無從回報實際插入筆數; 單筆INSERT本即由主鍵之唯一約束原子完成檢查與寫入
-            //註: bIns即逐筆判定, 與輸入等長且保序, 供returnList直接包裝而不須另行推導
-            let bInss = await pmSeries(data, async(v) => {
+            let ins = (st) => {
+                return pmSeries(data, (v) => {
+                    return createOne(md, v, st)
+                })
+            }
 
-                //bIns, 撞既有主鍵者視為已存在而跳過, 其餘錯誤影響全部數據須往外拋
-                let bIns = await md.create(v, setting)
-                    .then(() => {
-                        return true
-                    })
-                    .catch((err) => {
-                        if (isDupPkError(err)) {
-                            return false
-                        }
-                        throw err
-                    })
+            //useTx, 多筆於單一交易內寫入令其全有全無(R33); 單筆之單句本身即是; sqlcipher不支援transaction;
+            //postgres於交易內任一句失敗後整個交易即作廢, 無法略過主鍵已存在者, 故維持逐筆自動提交
+            let useTx = nAll > 1 && dialect !== 'postgres' && !(opt.useEncryption && dialect === 'sqlite')
 
-                return bIns
-            })
+            //bInss, 逐筆判定, 與輸入等長且保序, 供returnList直接包裝而不須另行推導
+            let bInss = useTx ? await runInTx(md, transaction, 'insert', ins) : await ins(setting)
 
             if (returnList) {
 
@@ -1370,9 +1969,12 @@ function WOrmReladb(opt = {}) {
         }
         finally {
 
+            //resetTxUuid
+            await resetTxUuid(txRoot, 'insert')
+
             //closeSequelize
             if (instance === null && inited) { //內部自動初始化得close
-                await closeSequelize('insert')
+                await closeAfterWrite('insert')
             }
 
         }
@@ -1399,7 +2001,9 @@ function WOrmReladb(opt = {}) {
      *
      * 註: n為輸入筆數即本次嘗試插入之基準；nInserted於成功時恆等於n，雖無額外資訊仍保留，
      * 令呼叫端得與insert共用同一段結果處理程式碼
-     * 註: 不提供逐筆結果，故不出現ok為0與err；需要逐筆處置者改用insert
+     * 註: 不提供逐筆結果，故不出現ok為0與err；需要跳過已存在者改用insert，需要逐筆處置者改用save
+     * 註: 加密之sqlite(opt.useEncryption)不包交易，以單一語句寫入
+     * 註: mssql遇死結之重做、提交已生效而回覆遺失、所給之交易或其外之任一層已結束、hook內須帶入options.transaction，皆同insert(R33)
      * 註: opt.autoGenPk為true(預設)時未帶有效主鍵者自動產生，為false時未帶有效主鍵即reject且同批皆不寫入
      * 註: 主鍵值依主鍵欄型別正規化後寫入(字串類主鍵欄之123存為'123')；型別不符(整數類主鍵欄給'012'等)即reject且同批皆不寫入
      * 註: DATE、DATEONLY欄之值換算後年份須在1–9999，範圍外或無效者(如new Date(8.64e15)、new Date(NaN)、不存在之日期字串或'…T24:00')即reject且同批皆不寫入，訊息為invalid data: date is not a valid time in years 1-9999 at [data[索引].欄名]，
@@ -1458,13 +2062,23 @@ function WOrmReladb(opt = {}) {
         //si
         let si = instance
 
-        //inited, 本次呼叫是否已進入initSequelize(僅此時finally才關閉sequelize; 預檢失敗於其前者不得關閉呼叫端先前持有之連線)
+        //inited, 本次呼叫是否已完成初始化(僅此時finally才關閉sequelize; 預檢失敗於其前者與初始化失敗者皆不得關閉呼叫端先前持有之連線, 後者所建之實例已由initSequelize關閉)
         let inited = false
+
+        //txRoot, 所給之交易之最外層, 供落定前還原其連線之uuid
+        let txRoot = null
 
         try {
 
             //check, 實例已關閉屬整批性錯誤, 於入口快速失敗
             procClosed(instance)
+
+            //check, 所給之交易其任一層已結束亦屬整批性錯誤, 於任何寫入之前拒絕
+            chkTxOpen(transaction)
+            txRoot = getTxRoot(transaction)
+
+            //viewTx, 其後一律以替身傳給sequelize, 令hook以options.transaction所開之巢狀交易不影響呼叫端之交易樹(R33)
+            transaction = viewTx(transaction)
 
             //chkWf, 主鍵與資料之字串良構(孤立代理碼元、主鍵之NUL)逐筆檢核(R13): 先於連線、model載入與任何寫入, 檢查之物件即cloneDeep後之複本且其後只使用該複本;
             //任一筆不合格即整批拋出(以索引最小者為準)而不寫入任何一筆, 不隨autoGenPk改變, 不以自動產生之主鍵取代不合格之主鍵; strictPk見insert(R22)
@@ -1474,10 +2088,10 @@ function WOrmReladb(opt = {}) {
                 throw ownErr(bads[iBad])
             }
 
-            //initSequelize, 內部自動初始化須在try內: 其例外(如驅動缺失)與si.err同屬整批性錯誤, 方能於reject前發出error事件, 已建構之sequelize亦由finally關閉
+            //initSequelize, 內部自動初始化須在try內: 其例外(如驅動缺失)與si.err同屬整批性錯誤, 方能於reject前發出error事件, model匯入失敗者其sequelize由finally關閉
             if (instance === null) {
-                inited = true
                 si = await initSequelize()
+                inited = true
             }
 
             //check
@@ -1510,38 +2124,23 @@ function WOrmReladb(opt = {}) {
             //useTx, sqlcipher不支援transaction, 該情形下改倚賴sqlite單一語句之原子性
             let useTx = !(opt.useEncryption && dialect === 'sqlite')
 
-            //t, 呼叫端未給交易時自開; 已給時以巢狀交易(SAVEPOINT)包覆令回滾範圍限於本次呼叫
-            let t = null
-            if (useTx) {
-                t = (transaction !== null)
-                    ? await md.sequelize.transaction({ transaction })
-                    : await md.sequelize.transaction()
-            }
-
             //setting
             let setting = {}
-            if (t !== null) {
-                setting.transaction = t
-            }
-            else if (transaction !== null) {
+            if (transaction !== null) {
                 setting.transaction = transaction
             }
 
-            try {
-
-                //bulkCreate, 未加任何跳過選項, 故任一筆撞主鍵即整句失敗, 同批重複主鍵亦於此被偵測為衝突
-                await md.bulkCreate(data, setting)
-
-                if (t !== null) {
-                    await t.commit()
-                }
-
+            //ins, bulkCreate未加任何跳過選項, 故任一筆撞主鍵即整句失敗, 同批重複主鍵亦於此被偵測為衝突; 不得經createOne(會略過主鍵已存在者)
+            let ins = (st) => {
+                return md.bulkCreate(data, st)
             }
-            catch (err) {
-                if (t !== null) {
-                    await t.rollback().catch(() => {})
-                }
-                throw err
+
+            //runInTx, 呼叫端未給交易時自開; 已給時以巢狀交易(SAVEPOINT)包覆令回滾範圍限於本次呼叫(R33)
+            if (useTx) {
+                await runInTx(md, transaction, 'insertBulk', ins)
+            }
+            else {
+                await ins(setting)
             }
 
             //res, 全有全無故成功時nInserted恆等於n
@@ -1558,9 +2157,12 @@ function WOrmReladb(opt = {}) {
         }
         finally {
 
+            //resetTxUuid
+            await resetTxUuid(txRoot, 'insertBulk')
+
             //closeSequelize
             if (instance === null && inited) { //內部自動初始化得close
-                await closeSequelize('insertBulk')
+                await closeAfterWrite('insertBulk')
             }
 
         }
@@ -1613,6 +2215,9 @@ function WOrmReladb(opt = {}) {
         //pkv
         let pkv = get(v, opt.pk)
 
+        //vOwn, 更新只比對與寫入自有可列舉之欄位, 與新增一致: sequelize之update與lodash之omit皆會讀入原型鏈上之欄位(R25)
+        let vOwn = { ...v }
+
         //setting
         let settingRead = {
             where: { [opt.pk]: pkv },
@@ -1642,7 +2247,7 @@ function WOrmReladb(opt = {}) {
                     let _vt = omit(_v, opt.pk)
                     let vt = {
                         ..._vt,
-                        ...pick(omit(v, opt.pk), ks),
+                        ...pick(omit(vOwn, opt.pk), ks),
                     }
 
                     //check, 內容相同者不寫入
@@ -1657,7 +2262,7 @@ function WOrmReladb(opt = {}) {
                     }
 
                     //update, 單一UPDATE語句由WHERE主鍵原子完成查找與更新
-                    let rr = await md.update(v, settingUpd)
+                    let rr = await md.update(vOwn, settingUpd)
                     let nAff = get(rr, 0, 0)
 
                     if (nAff > 0) {
@@ -1685,17 +2290,8 @@ function WOrmReladb(opt = {}) {
                     break
                 }
 
-                //create, 單一INSERT語句由主鍵之唯一約束原子完成檢查與寫入
-                let bIns = await md.create(v, settingIns)
-                    .then(() => {
-                        return true
-                    })
-                    .catch((err) => {
-                        if (isDupPkError(err)) {
-                            return false
-                        }
-                        throw err
-                    })
+                //createOne, 單一INSERT語句由主鍵之唯一約束原子完成檢查與寫入; 其他約束之衝突往外拋而成為本筆失敗
+                let bIns = await createOne(md, v, settingIns)
 
                 if (bIns) {
                     rest = {
@@ -1718,13 +2314,13 @@ function WOrmReladb(opt = {}) {
                     throw err
                 }
 
-                //其餘錯誤視為本筆失敗, 不中斷整批, 由呼叫端以ok與err判讀; err為後端之外來值, 建立時即經diag.mask(R-DIAG), 令回傳值與error事件同源
+                //其餘錯誤視為本筆失敗, 不中斷整批, 由呼叫端以ok與err判讀; err為後端之外來值, 建立時即由getRowErr經diag.mask(R-DIAG), 令回傳值與error事件同源
                 rest = {
                     n: 1,
                     nInserted: 0,
                     nModified: 0,
                     ok: 0,
-                    err: diag.mask(getErrMsg(err)),
+                    err: getRowErr(err),
                 }
                 break
             }
@@ -1761,7 +2357,9 @@ function WOrmReladb(opt = {}) {
      * 註: n為主鍵命中筆數，值為0或1，命中(不論內容有無變更)或經插入而產生皆為1；nInserted與nModified恆同時出現
      * 註: [內容相同]之判定基準為將待寫入物件合併進現值後與現值相同，非待寫入物件與現值全等，
      * 故只給部份欄位且該些欄位值皆與現值相同時，合併結果等於現值，nModified為0
-     * 註: 本筆失敗不中斷整批，該筆以ok為0並附err回報
+     * 註: 所給之option.transaction或其外之任一層已提交或回復者整批reject，不寫入，不降為逐筆ok為0，error事件恰一次(R33)
+     * 註: 本筆失敗不中斷整批，該筆以ok為0並附err回報；撞唯一約束者(sqlite另含CHECK、NOT NULL、觸發器)err為資料庫所給之訊息(model自訂unique.msg者為該文字)，取不到訊息者為unknown error
+     * 註: 只比對與寫入自有可列舉之欄位，繼承之欄位(如類別原型上者)於新增與更新皆不寫入(R25)
      * 註: opt.autoGenPk為true(預設)時未帶有效主鍵者自動產生，為false時未帶有效主鍵即reject且同批皆不寫入
      * 註: 主鍵值依主鍵欄型別正規化(字串類主鍵欄之123即'123')；型別不符(整數類主鍵欄給'012'等)屬呼叫端未履行契約，整批reject且同批皆不寫入
      * 註: DATE、DATEONLY欄之值換算後年份須在1–9999，範圍外或無效者(如new Date(8.64e15)、new Date(NaN)、不存在之日期字串或'…T24:00')屬呼叫端未履行契約，整批reject且同批皆不寫入(含autoInsert為false而不會寫入者；不降為該筆ok為0)，
@@ -1777,7 +2375,7 @@ function WOrmReladb(opt = {}) {
      * @param {Object} [option={}] 輸入設定物件，預設為{}
      * @param {Object} [option.instance=null] 輸入實例instance物件，預設為null
      * @param {Object} [option.transaction=null] 輸入交易(transaction)物件，預設為null
-     * @param {boolean} [option.autoInsert=true] 輸入是否於儲存時發現原本無數據，則自動改以插入處理，預設為true
+     * @param {boolean} [option.autoInsert=true] 輸入是否於儲存時發現原本無數據，則自動改以插入處理，預設為true，非布林值視為未給而用預設
      * @returns {Promise} 回傳Promise，resolve回傳與輸入等長之儲存結果陣列[{n,nInserted,nModified,ok}]，reject回傳錯誤訊息
      */
     async function save(data, option = {}) {
@@ -1798,6 +2396,9 @@ function WOrmReladb(opt = {}) {
             instance = getOpt(option, 'instance', null)
             transaction = getOpt(option, 'transaction', null)
             autoInsert = getOpt(option, 'autoInsert', true)
+            if (!isbol(autoInsert)) {
+                autoInsert = true //非布林值(null、0、''等)視為未給而用預設(dspec輸入參數之檢測機制V5)
+            }
         }
         catch (err) {
             return rejectIn('save', err)
@@ -1817,23 +2418,33 @@ function WOrmReladb(opt = {}) {
         //si
         let si = instance
 
-        //inited, 本次呼叫是否已進入initSequelize(僅此時finally才關閉sequelize; 預檢失敗於其前者不得關閉呼叫端先前持有之連線)
+        //inited, 本次呼叫是否已完成初始化(僅此時finally才關閉sequelize; 預檢失敗於其前者與初始化失敗者皆不得關閉呼叫端先前持有之連線, 後者所建之實例已由initSequelize關閉)
         let inited = false
+
+        //txRoot, 所給之交易之最外層, 供落定前還原其連線之uuid
+        let txRoot = null
 
         try {
 
             //check, 實例已關閉屬整批性錯誤, 於入口快速失敗
             procClosed(instance)
 
+            //check, 所給之交易其任一層已結束亦屬整批性錯誤, 於任何寫入之前拒絕
+            chkTxOpen(transaction)
+            txRoot = getTxRoot(transaction)
+
+            //viewTx, 其後一律以替身傳給sequelize, 令hook以options.transaction所開之巢狀交易不影響呼叫端之交易樹(R33)
+            transaction = viewTx(transaction)
+
             //chkWf, 主鍵與資料之字串良構(孤立代理碼元、主鍵之NUL)逐筆檢核(R13): 先於連線、model載入與任何讀取、寫入、刪除, 檢查之物件即cloneDeep後之複本且其後只使用該複本;
             //不合格者為該筆失敗(ok為0附err, 同批其他筆照常), bads為逐筆訊息(合格者為null); 不隨autoGenPk改變; strictPk見insert(R22): 給了而非字串或有限數字之主鍵亦為該筆失敗
             let bads = chkWf(isarr(data) ? data : [data], opt.pk, true, true)
             let nOk = bads.filter((v) => v === null).length
 
-            //initSequelize, 內部自動初始化須在try內: 其例外(如驅動缺失)與si.err同屬整批性錯誤, 方能於reject前發出error事件, 已建構之sequelize亦由finally關閉; 全部不合格者無須連線
+            //initSequelize, 內部自動初始化須在try內: 其例外(如驅動缺失)與si.err同屬整批性錯誤, 方能於reject前發出error事件, model匯入失敗者其sequelize由finally關閉; 全部不合格者無須連線
             if (instance === null && nOk > 0) {
-                inited = true
                 si = await initSequelize()
+                inited = true
             }
 
             //check
@@ -1888,9 +2499,12 @@ function WOrmReladb(opt = {}) {
         }
         finally {
 
+            //resetTxUuid
+            await resetTxUuid(txRoot, 'save')
+
             //closeSequelize
             if (instance === null && inited) { //內部自動初始化得close
-                await closeSequelize('save')
+                await closeAfterWrite('save')
             }
 
         }
@@ -1913,6 +2527,8 @@ function WOrmReladb(opt = {}) {
      *
      * 註: 回傳陣列恆與輸入等長，各筆之n與nDeleted皆為主鍵命中筆數，值為0或1，未命中為0且屬正常結果
      * 註: 判斷某筆是否真的被刪除一律以nDeleted為準
+     * 註: 所給之option.transaction或其外之任一層已提交或回復者整批reject，不刪除，不降為逐筆ok為0，error事件恰一次(R33)
+     * 註: 本筆失敗(如外鍵約束)不中斷整批，該筆ok為0並附err，err之取法同save
      * 註: 未帶有效主鍵者為該筆之輸入問題，回ok為0與err且不送查詢條件(以免無效值被轉為null而誤中其他數據)，
      * 不中斷其餘筆數，以此與[主鍵未命中]之ok為1區辨；主鍵值與主鍵欄型別不符者(整數類主鍵欄給'012'等)亦同
      * 註: 主鍵值依主鍵欄型別正規化後刪除(字串類主鍵欄之123即'123')，正規化值寫回該筆數據
@@ -1965,23 +2581,33 @@ function WOrmReladb(opt = {}) {
         //si
         let si = instance
 
-        //inited, 本次呼叫是否已進入initSequelize(僅此時finally才關閉sequelize; 預檢失敗於其前者不得關閉呼叫端先前持有之連線)
+        //inited, 本次呼叫是否已完成初始化(僅此時finally才關閉sequelize; 預檢失敗於其前者與初始化失敗者皆不得關閉呼叫端先前持有之連線, 後者所建之實例已由initSequelize關閉)
         let inited = false
+
+        //txRoot, 所給之交易之最外層, 供落定前還原其連線之uuid
+        let txRoot = null
 
         try {
 
             //check, 實例已關閉屬整批性錯誤, 於入口快速失敗
             procClosed(instance)
 
+            //check, 所給之交易其任一層已結束亦屬整批性錯誤, 於任何寫入之前拒絕
+            chkTxOpen(transaction)
+            txRoot = getTxRoot(transaction)
+
+            //viewTx, 其後一律以替身傳給sequelize, 令hook以options.transaction所開之巢狀交易不影響呼叫端之交易樹(R33)
+            transaction = viewTx(transaction)
+
             //chkWf, 主鍵之字串良構(孤立代理碼元、主鍵之NUL)逐筆檢核(R13): 先於連線、model載入與任何讀取、寫入、刪除, 檢查之物件即cloneDeep後之複本且其後只使用該複本;
             //不合格者為該筆失敗(ok為0附err, 同批其他筆照常), bads為逐筆訊息(合格者為null); 不隨autoGenPk改變
             let bads = chkWf(isarr(data) ? data : [data], opt.pk, false)
             let nOk = bads.filter((v) => v === null).length
 
-            //initSequelize, 內部自動初始化須在try內: 其例外(如驅動缺失)與si.err同屬整批性錯誤, 方能於reject前發出error事件, 已建構之sequelize亦由finally關閉; 全部不合格者無須連線
+            //initSequelize, 內部自動初始化須在try內: 其例外(如驅動缺失)與si.err同屬整批性錯誤, 方能於reject前發出error事件, model匯入失敗者其sequelize由finally關閉; 全部不合格者無須連線
             if (instance === null && nOk > 0) {
-                inited = true
                 si = await initSequelize()
+                inited = true
             }
 
             //check
@@ -2087,12 +2713,12 @@ function WOrmReladb(opt = {}) {
                             throw err
                         }
 
-                        //rest, 本筆失敗不中斷整批; err為後端之外來值, 建立時即經diag.mask(R-DIAG), 令回傳值與error事件同源
+                        //rest, 本筆失敗不中斷整批; err為後端之外來值, 建立時即由getRowErr經diag.mask(R-DIAG), 令回傳值與error事件同源
                         rest = {
                             n: 1,
                             nDeleted: 0,
                             ok: 0,
-                            err: diag.mask(getErrMsg(err)),
+                            err: getRowErr(err),
                         }
 
                         //emit
@@ -2110,9 +2736,12 @@ function WOrmReladb(opt = {}) {
         }
         finally {
 
+            //resetTxUuid
+            await resetTxUuid(txRoot, 'del')
+
             //closeSequelize
             if (instance === null && inited) { //內部自動初始化得close
-                await closeSequelize('del')
+                await closeAfterWrite('del')
             }
 
         }
@@ -2151,6 +2780,7 @@ function WOrmReladb(opt = {}) {
      *
      * 註: n與nDeleted皆為實際刪除筆數，兩者恆相等，n不得取全表筆數
      * 註: 條件無命中時回{n:0,nDeleted:0,ok:1}，不視為錯誤
+     * 註: 所給之option.transaction或其外之任一層已提交或回復者整批reject，不刪除，error事件恰一次(R33)
      * 註: option不可讀或其成員instance、transaction為存取器而拋錯者，於入口階段整批reject(invalid option…)，error事件恰一次且data為null，不刪除任何數據(第557項, R23)
      *
      * @memberOf WOrmReladb
@@ -2187,21 +2817,31 @@ function WOrmReladb(opt = {}) {
         //si
         let si = instance
 
-        //inited, 本次呼叫是否已進入initSequelize(僅此時finally才關閉sequelize; 預檢失敗於其前者不得關閉呼叫端先前持有之連線)
+        //inited, 本次呼叫是否已完成初始化(僅此時finally才關閉sequelize; 預檢失敗於其前者與初始化失敗者皆不得關閉呼叫端先前持有之連線, 後者所建之實例已由initSequelize關閉)
         let inited = false
+
+        //txRoot, 所給之交易之最外層, 供落定前還原其連線之uuid
+        let txRoot = null
 
         try {
 
             //check, 實例已關閉屬整批性錯誤, 於入口快速失敗
             procClosed(instance)
 
+            //check, 所給之交易其任一層已結束亦屬整批性錯誤, 於任何寫入之前拒絕
+            chkTxOpen(transaction)
+            txRoot = getTxRoot(transaction)
+
+            //viewTx, 其後一律以替身傳給sequelize, 令hook以options.transaction所開之巢狀交易不影響呼叫端之交易樹(R33)
+            transaction = viewTx(transaction)
+
             //chkFindShape, 條件形狀不合法者(系列白名單, R11)於載入model與建立sequelize實例之前即拋錯: 不連線、不送出任何SQL、不刪除任何數據; 其後只使用檢核後之複本
             let fd = chkFindShape(find)
 
-            //initSequelize, 內部自動初始化須在try內: 其例外(如驅動缺失)與si.err同屬整批性錯誤, 方能於reject前發出error事件, 已建構之sequelize亦由finally關閉
+            //initSequelize, 內部自動初始化須在try內: 其例外(如驅動缺失)與si.err同屬整批性錯誤, 方能於reject前發出error事件, model匯入失敗者其sequelize由finally關閉
             if (instance === null) {
-                inited = true
                 si = await initSequelize()
+                inited = true
             }
 
             //check
@@ -2244,9 +2884,12 @@ function WOrmReladb(opt = {}) {
         }
         finally {
 
+            //resetTxUuid
+            await resetTxUuid(txRoot, 'delAll')
+
             //closeSequelize
             if (instance === null && inited) { //內部自動初始化得close
-                await closeSequelize('delAll')
+                await closeAfterWrite('delAll')
             }
 
         }
@@ -2279,7 +2922,7 @@ function WOrmReladb(opt = {}) {
         let si = await initSequelize(true)
 
         //closeSequelize
-        await closeSequelize('createStorage')
+        await closeAfterWrite('createStorage')
 
         //check
         if (si.err) {
@@ -2319,8 +2962,8 @@ function WOrmReladb(opt = {}) {
      * @param {Object} [option={}] 輸入設定物件，預設{}
      * @param {String} [option.storage='./worm.db'] 輸入sqlite資料庫檔案位置字串，預設'./worm.db'
      * @param {String} [option.db] 輸入資料庫名稱字串，優先於建構時之opt.db(預設'worm')，型別不符或未給者沿用建構時之opt.db
-     * @param {String} [option.username='username'] 輸入使用者名稱字串，預設'username'
-     * @param {String} [option.password='password'] 輸入密碼字串，預設'password'
+     * @param {String} [option.username='username'] 輸入使用者名稱字串，預設'username'。為直接給值，不以百分比解碼(與opt.url內者不同)
+     * @param {String} [option.password='password'] 輸入密碼字串，預設'password'。為直接給值，不以百分比解碼(與opt.url內者不同)
      * @param {String} [option.dialect='mssql'] 輸入資料庫種類字串，預設'mssql'，可選'mssql', 'sqlite', 'mysql', 'mariadb', 'postgres'
      * @param {String} [option.fdModels] 輸入models儲存的資料夾名稱字串，優先於建構時之opt.fdModels(預設'./models')，型別不符或未給者沿用建構時之opt.fdModels
      * @param {String} [option.host='localhost'] 輸入連線主機host位址字串，預設'localhost'

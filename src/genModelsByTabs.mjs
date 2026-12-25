@@ -1,4 +1,3 @@
-import fs from 'fs'
 import Sequelize from 'sequelize'
 import each from 'lodash-es/each.js'
 import get from 'lodash-es/get.js'
@@ -7,6 +6,8 @@ import iseobj from 'wsemi/src/iseobj.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
 import fsCreateFolder from 'wsemi/src/fsCreateFolder.mjs'
+import fsWriteText from 'wsemi/src/fsWriteText.mjs'
+import setOwnKey from 'wsemi/src/setOwnKey.mjs'
 import chkReadable from 'wsemi/src/chkReadable.mjs'
 import cvJsKey from 'wsemi/src/cvJsKey.mjs'
 import cvJsStr from 'wsemi/src/cvJsStr.mjs'
@@ -41,11 +42,6 @@ let assertReadable = (v, name, o = {}) => {
     }
 }
 
-
-//setOwn, 以定義自有屬性之方式設值(不經賦值): 鍵為'__proto__'時賦值會設定原型而非自有屬性, 該欄位即從輸出消失(前版之行為)
-let setOwn = (o, k, v) => {
-    Object.defineProperty(o, k, { value: v, writable: true, enumerable: true, configurable: true })
-}
 
 //getField, 單一欄位之描述(Sequelize Datatypes: https://sequelize.org/v5/manual/data-types.html): type為DT_NAMES之鍵(程式庫自身之字串);
 //主鍵且型別為TEXT者改為STRING(STRING => VARCHAR(255); TEXT不可作主鍵)並以notice計數, 由呼叫端於該表寫檔前發出提示(前版以'DataTypes.TEXT'比對'TEXT'而恆為假, 提示與改型別皆不生效, 第1204項RD1)
@@ -117,7 +113,7 @@ function getFields(norm) {
         if (r.notice) {
             notices++
         }
-        setOwn(fields, k, r.field)
+        setOwnKey(fields, k, r.field) //鍵為'__proto__'時亦為自有屬性(直接賦值會設定原型, 該欄位即從輸出消失)
     }
     return { fields, notices }
 }
@@ -142,7 +138,7 @@ function getJsFields(fields) {
 function getJsonModel(name, fields) {
     let fl = {}
     for (let k of Object.keys(fields)) {
-        setOwn(fl, k, { ...fields[k], type: `DataTypes.${fields[k].type}` })
+        setOwnKey(fl, k, { ...fields[k], type: `DataTypes.${fields[k].type}` })
     }
     return json5Text({
         table: name,
@@ -273,11 +269,9 @@ function genModelsByTabs(fd, tabs, opt = {}, diag) {
             diag('Can not use TEXT type for primary key. It will change type to STRING automatically.')
         }
         let fn = `${dir}${name}.${type}`
-        try {
-            fs.writeFileSync(fn, content, 'utf8')
-        }
-        catch (err) {
-            diag('save file catch', { name, type, ...diag.brief(err) }, () => err)
+        let r = fsWriteText(fn, content) //不拋錯, 失敗時回傳error; 目標為他檔之硬連結時只取代本名稱, 不改到另一名稱之內容
+        if (r.error) {
+            diag('save file catch', { name, type, ...diag.brief(r.error) }, () => r.error)
             throw new Error(`${MSG_WRITE} (file ${k + 1} of ${nTabs}, ${k} written before it)`)
         }
         diag('generate file:', { name, type }, () => fn)

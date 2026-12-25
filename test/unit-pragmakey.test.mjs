@@ -73,7 +73,7 @@ let runEnc = async (failOn, user, pw) => {
         return oldQuery.call(this, sql, ...rest)
     }
     try {
-        let w = wo({ url: `sqlite://${user}:${pw}@:`, db: 'worm', cl: 'users', fdModels: './test/_tmp/pragmakey-wire/models', storage: './test/_tmp/pragmakey-wire/w.sqlite', useEncryption: true })
+        let w = wo({ url: `sqlite://${user}:${pw}`, db: 'worm', cl: 'users', fdModels: './test/_tmp/pragmakey-wire/models', storage: './test/_tmp/pragmakey-wire/w.sqlite', useEncryption: true })
         let err = null
         try {
             await w.init()

@@ -226,7 +226,7 @@ function check(shape, op, R) {
 describe('sqlite-open', function() {
 
     before(async function() {
-        this.timeout(175000)
+        this.timeout(1200000) //約百個子行程、至多4個並行之總時間, 隨整機負載而變, 不表達規格; 懸置由各子行程之外層逾時(BACKSTOP_MS)判定
         fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
         addShapes()
 

@@ -182,7 +182,7 @@ describe('diaglog', function() {
                 delAll: (w, o) => w.delAll({}, o),
             }
             for (let [name, fn] of Object.entries(ops)) {
-                let w = wo(getOpt({ useEncryption: true }))
+                let w = wo(getOpt({ url: `sqlite://${USER}:${PW}`, useEncryption: true }))
                 let { lines } = await capture(() => settle(fn(w, { transaction: {} })))
                 let n = lines.filter((v) => v === NOTICE).length
                 assert.strictEqual(n, 1, `${name} 提示行數 ${n}: ${lines.join('|').slice(0, 300)}`)
@@ -288,7 +288,7 @@ describe('diaglog', function() {
 
         it('sqlcipher提示: funLog收到固定標籤, 不寫console', async function() {
             let got = []
-            let w = wo(getOpt({ useEncryption: true, funLog: (...a) => got.push(a) }))
+            let w = wo(getOpt({ url: `sqlite://${USER}:${PW}`, useEncryption: true, funLog: (...a) => got.push(a) }))
             let { lines } = await capture(() => settle(w.select({}, { transaction: {} })))
             assert.deepStrictEqual(lines, [])
             assert.ok(got.some((v) => v[0] === NOTICE), JSON.stringify(got.map((v) => v[0])))
@@ -482,7 +482,7 @@ describe('diaglog', function() {
 
         it('genModelsByTabs寫檔失敗: 預設只列錯誤類別與代碼(不含路徑), logDetail輸出錯誤副本(錯誤自帶之path於細節遮罩, wsemi之R-DIAG-01); 其後同步throw固定詞彙(第1204項: 前版只記錄不拋錯), 訊息不含路徑與系統錯誤原文', async function() {
             let fd = `${dirGen}/clash`
-            fs.mkdirSync(`${fd}/tclash.js`, { recursive: true }) //以同名資料夾使writeFileSync失敗(EISDIR)
+            fs.mkdirSync(`${fd}/tclash.js`, { recursive: true }) //以同名資料夾使寫檔失敗(EISDIR)
             let tabs = { tclash: { id: { type: 'STRING', pk: true } } }
             let tryGen = (opt) => async () => {
                 try {
@@ -500,7 +500,7 @@ describe('diaglog', function() {
             assert.ok(a.res instanceof Error && a.res.message === 'can not write model file (file 1 of 1, 0 written before it)', String(a.res && a.res.message))
             let b = await capture(tryGen({ logDetail: true }))
             let tb = b.lines.join('\n')
-            assert.ok(b.lines.length === 1 && tb.indexOf('save file catch Error: EISDIR: illegal operation on a directory, open \'***\'') === 0, tb.slice(0, 300))
+            assert.ok(b.lines.length === 1 && tb.indexOf('save file catch Error: operation failed (code EISDIR)') === 0, tb.slice(0, 300))
             assert.ok(tb.indexOf('tclash.js') < 0 && tb.indexOf('code: \'EISDIR\'') >= 0, tb.slice(0, 300))
             assert.ok(b.res instanceof Error && b.res.message === 'can not write model file (file 1 of 1, 0 written before it)' && b.res.message.indexOf('EISDIR') < 0 && b.res.message.indexOf('tclash') < 0, String(b.res && b.res.message))
         })

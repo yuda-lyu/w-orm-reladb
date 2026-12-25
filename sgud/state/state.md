@@ -1,8 +1,8 @@
 # 現況(state)
 
-本檔記當前已開發功能之最新狀態(各功能做到哪裡、對應之規則帳本條目與測試檔、已知缺口與待辦、最近一次驗證或發布之版本),只記現況、不寫過程(過程見 `sgud/exp/experience.md`)。藍圖(規則)見 `sgud/rule/rulebook.md`。
+本檔記當前已開發功能之最新狀態(各功能做到哪裡、對應之規則帳本條目與測試檔、已知缺口與待辦、最近一次驗證或發布之版本),只記現況、不寫過程(過程見 `sgud/exp/experience.md`)。藍圖(規則)見 `sgud/rule/rulebook.md` 之索引與其分冊。
 
-- 套件版本:`package.json` 1.1.79(第 846、866 項〔2026-12-04〕未動 `version`;發布由使用者/主控負責)。依賴 `wsemi` `^1.9.103`(功能所需下限為 `^1.9.98`:第 846 項之 `isday`、`istimems`;第 866 項之 `time2msTZ`;其上為 2026-12-05 之依賴升版)、`w-auto-sequelize` `^1.0.107`、`tedious` `^20.4.3`(tedious 20 要求 Node >= 22)、`sqlite3` `^6.0.1`、devDependency `w-package-tools` `^1.1.34`。本套件不直接 `import dayjs`(dist 內嵌之 dayjs 由 wsemi 帶入)。
+- 套件版本:`package.json` 1.1.103;or1534 之行為改動屬晚於 1.1.103 之版本(發布由使用者負責)。依賴 `wsemi` `^1.9.127`、`w-auto-sequelize` `^1.0.128`、`tedious` `^20.6.0`(要求 Node >= 22)、`sqlite3` `^6.0.1`、`json5` `^2.2.3`、devDependency `w-package-tools` `^1.1.42`。本套件不直接 `import dayjs`(dist 內嵌之 dayjs 由 wsemi 帶入)。
 - 本檔於 2026-10-28(reladb-run01)首次建立;更早之功能現況請以 `sgud/rule/rulebook.md` 之 R1–R16 與〈破壞性變更紀錄〉為準。
 
 ## 功能現況
@@ -24,6 +24,15 @@
 | **`ctx.dateNoTz:'local'` 之主機時區換算改用 wsemi `time2msTZ`(第 866 項,2026-12-04)** | R28(R4②④⑥) | `unit-datecal`(守門 1 案、5 時區子行程 5 案、`TZ=Foo/Bar` 1 案)、`unit-cvfind`(主機時區名來源與取不到、每次轉譯取一次、ctx 自帶內部欄位不影響、合成雙轉換時區之 fail-closed,共 4 案) | 完成(見〈第 866 項〉段;未發布) |
 | **模型檔外來文字經單一出口、型別名與表名先驗證再整批寫、opt 只讀不寫、`genModelsByDB` 之 `option.db`/`option.fdModels` 優先、訊息不回顯條件值、PRAGMA key 跳脫、手寫型別判斷改 wsemi(第 1204 項 rd1204,2026-12-15)** | R29、R30、R31 | `unit-modelfile`、`unit-jsstr`(第 1238 項起為接線案)、`unit-ismodelfilename`(第 1238 項新增)、`unit-gen-guard`(守門)、`unit-importmodels-name`、`unit-ctor-opt`、`api-gendb-option`、`unit-cvfind-noecho`、`unit-pragmakey`、`unit-rejectshape`、`unit-typeidioms`;輔助 `test/tools/{genGuard,astWalk,dangerStrs,modelVm,typeIdioms}.mjs`、黃金檔 `test/tools/modelGolden.json`(由修前版產生,不得以現行程式重產) | 完成(見〈第 1204 項〉段;未發布) |
 | **字串字面值出口改接 wsemi `cvJsStr`/`cvJsKey`、`src/jsStr.mjs` 改為 `src/json5Text.mjs`、`isModelFileName` 去 `chkOrmStr`(第 1238 項 js1238,2026-12-15;行為與產出逐位元組不變)** | R29(第 1238 項段) | `unit-jsstr`(接線案 W1–W4 與 `json5Text` 單元案)、`unit-ismodelfilename`(S1–S4)、`unit-gen-guard`(匯入與呼叫全集改為 wsemi 名稱)、`unit-typeidioms`(檔名表) | 完成(見〈第 1238 項〉段;未發布) |
+| **`insert` 只略過主鍵已存在者,其他約束之衝突整批 reject;多筆 `insert`、`insertBulk` 全有全無並於 mssql 死結時重做;逐筆 `err` 帶資料庫所給之原因;寫入後之關閉失敗不改寫結果;`change` 傳複本;`save` 只寫自有欄位;埠號、`modelType`、`autoInsert` 之無效值(第 1534、1499、1518、1346 項,or1534,2026-12-24)** | R32–R35;R7、R25、R29、R30 之修訂 | `api-constraint`(經 `api-sqlite`、`api-mssql`)、`unit-insert-tx`、`unit-diaglog`、`unit-gen-guard`、`unit-modelfile`、`api-pkown` S5 | 完成(見〈or1534〉段;晚於 1.1.103) |
+| **`opt.url` 之帳密以百分比編碼書寫,建構時解碼;`@` 之個數不合、方言之後另有 `://`、無法解碼、含 NUL 者拒收;加密 sqlite 於設定密鑰失敗時只關閉所建之實例,先前以 `init()` 取得者與同時進行之其他呼叫不受影響(or1534,2026-12-24)** | R36(R17 之修訂) | `unit-urlcred`、`unit-urlerr`、`api-urlcred-real`(經 `api-mssql`) | 完成(晚於 1.1.103);加密 sqlite 只以未加密之驅動代替驗所送出之敘述 |
+
+### or1534:`insert` 之約束衝突、整批寫入、關閉失敗(2026-12-24;R32–R35;`src/WOrmReladb.mjs`、`src/genModelsByTabs.mjs`、`src/importModels.mjs`)
+
+- 現況:新增單筆只有 `createOne` 一處,主鍵是否已存在只以主鍵查詢為準(含 scope 外與已軟刪除者,不執行 model 之查詢類 hook)。多筆 `insert` 與 `insertBulk` 經 `runInTx` 包單一交易;`postgres` 之 `insert` 與加密 sqlite 之兩者不包,維持逐筆或單句自動提交。呼叫端給交易者,五個寫入函數一律以其替身(`viewTx`)傳給 sequelize,SAVEPOINT 亦開在替身上,故 model 之 hook 以 `options.transaction` 自開巢狀交易(不論層數,含 `findOrCreate`)時,失敗之多筆 `insert` 與 `insertBulk` 仍一筆不留,呼叫端之交易樹不變;`select`、`selectByPk` 亦以替身(`viewTxRead`)傳給 sequelize,已結束或非交易物件者交本體而由 sequelize 拒絕。連線之 `uuid` 於落定前還原(`resetTxUuid`,上列七個函數);最外層已結束而連線表仍存著同一條連線者:提交或回復尚在進行時只還原 `uuid`,已有結果時(含提交失敗)等該連線關閉並移除其鍵,故其後關閉實例成功,鎖與檔案皆已放開;該連線因未 finalize 之陳述式而關不成者放回連線表,陳述式 finalize 後關閉實例即關閉之。交易物件之判定(`isTx`)含使用端另裝一份 sequelize 所建之交易,處置與一般交易相同。所給之交易或其外之任一層已結束者(`chkTxOpen`),五個寫入函數於寫入前整批 reject。所給者不是交易物件者依實測分兩類:不帶 `sequelize`(`{}`、非空字串、`{ connection }`)者,五個寫入函數於寫入前整批 reject;帶 `sequelize` 與可用之 `connection`(交易之淺複本、包一層之 Proxy)者照常寫入,`insert` 多筆與 `insertBulk` 之 SAVEPOINT 所改之 `uuid` 由 `runInTx` 於結束後還原(成敗皆然),呼叫端其後可結束該交易並關閉實例。sqlite 自開之交易不論成敗,等其連線關閉才返回;關閉失敗者不再等待,返回原結果並輸出一則診斷。`error` 事件之文字與逐筆 `err` 由 `getErrMsg` 同一處組出並遮罩。寫入函數與 `createStorage` 之關閉失敗只進診斷(標籤 `sequelize close failed`)。帳本與經驗已分冊。
+- 已知缺口:提交已生效而回覆遺失者無從分辨;sequelize 6 回復曾有子交易之巢狀交易時只回到最近一個子交易開始之處;hook 於交易之連線留有未 finalize 之陳述式者檔案仍被占用;hook 留有未 finalize 之陳述式而呼叫端又於該次呼叫進行中關閉實例者,交易尚未結束時該次呼叫未返回(1.1.103 亦然),hook 已提交而失敗時只有 `insert` 多筆(1.1.103 會 reject)與 `insertBulk`(1.1.103 亦然)未返回;所給者為交易之淺複本(不是交易物件而帶 `sequelize`)時,`insert` 單筆、`save`、`del`、`delAll` 之 hook 以 `options.transaction` 自開巢狀交易者,連線之 `uuid` 不還原,呼叫端結束該交易後連線表留有已關閉之連線(經本套件關閉實例者不受影響;由使用端另一份 sequelize 所建者,關閉該 sequelize 得 `SQLITE_MISUSE`),給交易物件本身者無此情形;INSERT 之後才執行之 hook 拋錯、改寫主鍵之 model、`ON CONFLICT ROLLBACK` 之表不處理(帳本〈已知限制〉);mysql、mariadb、postgres 未實測;`setPk` 刻意不改用 `setOwnKey`(R29);呼叫端自給之 sqlite 交易提交失敗者,須由呼叫端關閉該實例(sequelize 不再處置該連線)。逾時不提供選項,上限見 README〈Waiting limits〉。
+- 變異檢查:指定變異 19 項全殺;交易之替身、連線 `uuid` 之還原、已結束之交易與關閉失敗另 33 項殺 32;`resetTxUuid` 之移除鍵、`viewTxRead`、`chkTxOpen` 之訊息、`opt.url` 帳密之檢核、解碼與遮罩 29 項全殺;`resetTxUuid` 之各分支、七個函數各自之呼叫、等待與操作別,交易物件之判定,`opt.url` 之 `@` 個數、另一個 `://` 與各方言之解碼,設定密鑰失敗之關閉與還原 60 項全殺;設定密鑰失敗只操作所建之實例(含七個函數各自之旗標)、關閉失敗者放回連線表、SAVEPOINT 所改之 `uuid`、另一份 sequelize 所建之交易 35 項殺 34,存活 1 項為等價(第一道 `PRAGMA` 改以共用變數執行:與賦值之間沒有等待);前列 33 項之存活 1 項亦為等價(已由 hook 結束之交易仍呼叫 `rollback()`:sequelize 於入口即拋錯,不送出任何敘述,原錯誤不變);`genModelsByTabs.mjs`、`importModels.mjs` 33 項首輪殺 30,存活 3 項處置後全殺。**待辦:`WOrmReladb.mjs` 改動行之自動變異尚未跑。**
+- 偶發紅之處置:R18-1(連線空檔中斷)於整機滿載時,連線池先於後端回收閒置連線而情境未觸及;情境檔 `test/tools/connErrScenario.mjs` 已調長閒置回收時限。
 
 ### 第 1238 項:字串字面值出口改接 wsemi `cvJsStr`/`cvJsKey`(2026-12-15;R29 之第 1238 項段;`src/genModelsByTabs.mjs`、`src/json5Text.mjs`、`src/isModelFileName.mjs`)
 
@@ -49,3 +58,9 @@
 - 已知:`time2msTZ` 之 ±1 日候選前提不成立之時區(現行 tzdata 無此例),重疊可能被當唯一而取較晚者(已列回饋 wsemi)。
 
 - 較早之歷輪紀錄 14 段已移至 `sgud/state/state_rounds_20261221.md`(只搬移、未改寫;需要某輪之細節時以代號或日期 Grep 該檔,不必整份讀入).
+
+## 最近一次驗證
+
+- 2026-12-25(Node 26.15.1、sequelize 6.37.8、tedious 20.6.0、sqlite3 6.0.1、wsemi 1.9.127;SQL Server 2022 容器):`npm test` 全套 11408 passing、1280 pending(不適用之格)、0 failing,於本檔所列各項全部定稿之後執行.
+- 全套之外另驗(2026-12-24～25):隨機之交易操作序列(對照同交易之單句寫入;含 hook 以 `options.transaction` 自開一至三層、記憶體與檔案資料庫,22 組種子,約 30,000 個序列)中「對照正確而本套件不正確」為 0;同一交易內連續 15,000 次 `insertBulk`,末 3,000 次之 CPU 為 1.1.103 之 1.05 至 1.15 倍;涉及提交失敗、非交易物件與 hook 自開一層之約束案連跑 20 次、新增之案連跑 5 次,皆無偶發.
+- 未驗:本輪新增程式之機械變異.較早各次見 `state_rounds_20261221.md`.

@@ -53,9 +53,13 @@ if (si.err) {
 }
 let out = { scenario, strip }
 
+//調長連線池之閒置回收時限(sequelize預設10秒): 整機忙碌時父行程可能逾10秒才令後端終止連線, 屆時連線已由連線池正常關閉,
+//不會有'error'事件而事件迴圈排空(離開碼13), 即未觸及本情境; 到期時刻於歸還連線時算定, 故須於第一次select之前設定
+let sq = si.mds[opt.cl].sequelize
+sq.connectionManager.pool.idleTimeoutMillis = 10 * 60 * 1000
+
 //warm, 令連線池內有一條已建立之連線
 out.warm = await settle(w.select({}, { instance: si }))
-let sq = si.mds[opt.cl].sequelize
 
 //strip, 取出池內唯一之連線移除其'error'監聽後歸還
 if (strip) {

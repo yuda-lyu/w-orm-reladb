@@ -22,7 +22,7 @@ import { runJsModel } from './tools/modelVm.mjs'
 //      W3 getDtRef之型別名(鍵名帶空白者, cvJsStr明給雙引號)
 //      W4 json5Text之表名與欄名(先建物件再序列化)
 //  T json5Text(本套件自有): JSON5.stringify輸出中仍原樣保留之字元(DEL、C1、雙向控制字元、孤立代理)改為跳脫, 其寫法由cvJsStr導出(單一碼元c之跳脫 = cvJsStr(c).slice(1, -1));
-//    須再跳脫之字元之範圍(RE_RAW)須與cvJsStr之須跳脫範圍一致(逐碼元核對: 輸出內無cvJsStr會跳脫而原樣殘留之字元)
+//    是否跳脫由cvJsStr決定(逐碼元核對: 輸出內無cvJsStr會跳脫而原樣殘留之字元)
 
 
 let BASE = 'test/_tmp/unit-jsstr'
@@ -83,13 +83,14 @@ let FIELD_NAMES = [
 ]
 
 //RAW_TEXT, json檔內不得原樣出現之字元(C0之一般空白類由JSON5.stringify自行處理, 本集合為其後處理須再處理者與JSON5自行跳脫者之全集, 惟排除本檔輸出之換行與縮排)
-let RAW_TEXT = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u{200e}\u{200f}\u{2028}\u{2029}\u{202a}-\u{202e}\u{2066}-\u{2069}\u{d800}-\u{dfff}]/u
+let RAW_TEXT = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u{61c}\u{200e}\u{200f}\u{2028}\u{2029}\u{202a}-\u{202e}\u{2066}-\u{2069}\u{d800}-\u{dfff}]/u
 
 //DANGER_RAW, JSON5.stringify不自行跳脫而須由json5Text後處理之碼元(DEL、C1、方向標記、雙向嵌入覆寫與隔離)
-let DANGER_RAW = [...range(0x7f, 0x9f), 0x200e, 0x200f, ...range(0x202a, 0x202e), ...range(0x2066, 0x2069)]
+let DANGER_RAW = [...range(0x7f, 0x9f), 0x61c, 0x200e, 0x200f, ...range(0x202a, 0x202e), ...range(0x2066, 0x2069)]
 
 //PLAIN, 緊鄰須跳脫範圍之邊界, 其本身不須跳脫(原樣): 防止範圍被誤放大
 let PLAIN = [
+    ['U+061B', 0x61b], ['U+061D', 0x61d],
     ['~(0x7e)', 0x7e], ['NBSP(0xa0)', 0xa0], ['ÿ(0xff)', 0xff], ['U+200D(零寬連字)', 0x200d], ['U+2010', 0x2010], ['U+2027', 0x2027],
     ['U+202F', 0x202f], ['U+2030', 0x2030], ['U+2065', 0x2065], ['U+206A', 0x206a], ['U+FFFD', 0xfffd], ['中文', 0x4e2d],
     ['U+D7FF(緊鄰代理區之前)', 0xd7ff], ['U+E000(緊鄰代理區之後, 私用區)', 0xe000],

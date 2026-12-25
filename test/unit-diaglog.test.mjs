@@ -35,6 +35,7 @@ let LABELS = [
     '@journeyapps/sqlcipher can not support transaction.',
     'generate file:',
     'save file catch',
+    'sequelize close failed',
     'Can not use TEXT type for primary key. It will change type to STRING automatically.',
 ]
 
@@ -122,10 +123,21 @@ describe('原始碼盤點(R17、R-DIAG-01)', function() {
         }
     })
 
-    it('逐筆err之外來值於建立時經diag.mask(save之saveOne、del), 本套件之固定詞彙(bads[k]、invalid data…、can not save…)原樣', function() {
+    it('逐筆err之外來值於建立時經getRowErr(save之saveOne、del; 內經getErrMsg以diag.mask遮罩, 只有固定詞彙unknown error不遮), error事件之文字同一出處, 本套件之固定詞彙(bads[k]、invalid data…、can not save…)原樣', function() {
         let s = fs.readFileSync('./src/WOrmReladb.mjs', 'utf8')
-        assert.strictEqual(s.split('err: diag.mask(getErrMsg(err)),').length - 1, 2)
-        assert.strictEqual(s.split('err: getErrMsg(').length - 1, 0, '逐筆err不得原樣取外來值之訊息')
+        assert.strictEqual(s.split('err: getRowErr(err),').length - 1, 2)
+        //對外之錯誤文字只有一條路: getErrMsg組出, error事件只由emitError發出; getErrorMessage另兩處為getRowErr之判斷與isBatchLevelError之比對, 皆不對外
+        let code = src('WOrmReladb.mjs').join('\n')
+        assert.strictEqual(code.split('return own ? msg : diag.mask(msg)').length - 1, 1, 'getErrMsg之外來值出口須經diag.mask')
+        assert.strictEqual((code.match(/\bgetErrorMessage\(/g) || []).length, 3)
+        assert.deepStrictEqual(code.match(/\bgetErrMsg\(.*$/gm).sort(), [
+            'getErrMsg(err)', //getRowErr
+            'getErrMsg(err, isstr(err) || isOwnErr(err)))', //emitError: 只有已處置之文字與固定詞彙不再遮罩
+            'getErrMsg(err, own = false) {',
+            'getErrMsg(err.parent)', //getRowErr
+        ].sort())
+        assert.strictEqual(code.split('.emit(\'error\'').length - 1, 1, 'error事件只由emitError發出')
+        assert.strictEqual(s.split('err: getErrMsg(').length - 1, 0, '逐筆err須經getRowErr')
         let errs = s.match(/^\s*err: .*$/gm).map((v) => v.trim())
         /* eslint-disable no-template-curly-in-string */ //比對src之原始碼文字(含樣板字串之${})
         assert.deepStrictEqual(errs.sort(), [
@@ -134,8 +146,8 @@ describe('原始碼盤點(R17、R-DIAG-01)', function() {
             'err: `invalid data[${k}].${opt.pk}`,',
             'err: bads[k],',
             'err: bads[k],',
-            'err: diag.mask(getErrMsg(err)),',
-            'err: diag.mask(getErrMsg(err)),',
+            'err: getRowErr(err),',
+            'err: getRowErr(err),',
         ].sort())
         /* eslint-enable no-template-curly-in-string */
     })

@@ -360,6 +360,18 @@ describe('unit-modelfile', function() {
             assert.deepStrictEqual(rec.map((v) => v.label), ['generate file:', 'save file catch'])
             assert.strictEqual(rec[1].safe.errCode, 'EISDIR')
             assert.strictEqual(rec[1].safe.name, 't2')
+            assert.strictEqual(rec[1].safe.type, 'js')
+        })
+
+        it('既有之模型檔與他檔為硬連結: 只取代模型檔, 另一名稱之內容不變', function() {
+            let fd = nextDir()
+            fs.mkdirSync(fd, { recursive: true })
+            fs.writeFileSync(`${fd}/keep.txt`, 'keep', 'utf8')
+            fs.linkSync(`${fd}/keep.txt`, `${fd}/t1.js`)
+            let { diag } = mkDiag()
+            genModelsByTabs(fd, { t1: { id: F_ID } }, { type: 'js' }, diag)
+            assert.strictEqual(fs.readFileSync(`${fd}/keep.txt`, 'utf8'), 'keep')
+            assert.ok(fs.readFileSync(`${fd}/t1.js`, 'utf8').indexOf('module.exports') >= 0)
         })
 
         it('建立資料夾失敗(fd為既有檔案): throw固定詞彙, 不寫任何檔', function() {
@@ -414,7 +426,7 @@ describe('unit-modelfile', function() {
     describe('S9 檔案文字層: 須跳脫之字元不原樣出現在檔內(往返測試分不出跳脫與原樣, 故另釘)', function() {
         //檔內不得原樣出現者: C0(扣除換行、CR、tab不會出現於本檔之輸出, 一併列入)、DEL、C1、方向標記、行分隔與段分隔、雙向控制字元
         // eslint-disable-next-line no-control-regex
-        let RAW_FILE = /[\x00-\x1f\x7f-\x9f\u{200e}\u{200f}\u{2028}\u{2029}\u{202a}-\u{202e}\u{2066}-\u{2069}]/u
+        let RAW_FILE = /[\x00-\x1f\x7f-\x9f\u{61c}\u{200e}\u{200f}\u{2028}\u{2029}\u{202a}-\u{202e}\u{2066}-\u{2069}]/u
         let strip = (t) => t.replace(/\r?\n/g, '') //樣板之換行不計
         let check = (text, label) => {
             assert.ok(!RAW_FILE.test(strip(text)), `${label}: 檔內有原樣之須跳脫字元`)

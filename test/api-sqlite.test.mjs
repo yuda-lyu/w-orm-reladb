@@ -8,6 +8,7 @@ import { defineScopeSuites } from './api-scope.mjs'
 import { defineFloatSuites } from './api-float.mjs'
 import { definePkGivenSuites } from './api-pkgiven.mjs'
 import { definePkOwnSuites } from './api-pkown.mjs'
+import { defineConstraintSuites } from './api-constraint.mjs'
 
 
 //sqlite使用獨立暫存storage檔測試, 不使用專案根目錄之worm.sqlite
@@ -56,3 +57,4 @@ defineScopeSuites('sqlite', getOpt)
 defineFloatSuites('sqlite', getOpt)
 definePkGivenSuites('sqlite', getOpt)
 definePkOwnSuites('sqlite', getOpt)
+defineConstraintSuites('sqlite', getOpt)

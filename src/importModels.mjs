@@ -7,6 +7,7 @@ import isBoolean from 'lodash-es/isBoolean.js'
 import genPm from 'wsemi/src/genPm.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
 import isobj from 'wsemi/src/isobj.mjs'
+import setOwnKey from 'wsemi/src/setOwnKey.mjs'
 import requireModel from './requireModel.js'
 import isModelFileName from './isModelFileName.mjs'
 import { ownErr } from './ownErr.mjs'
@@ -63,9 +64,9 @@ function patchPk(attrs, pk) {
         ? { ...col, primaryKey: true }
         : { type: col, primaryKey: true }
 
-    //r, 以定義自有屬性之方式設值: 欄名為'__proto__'時賦值會設定原型(鍵已存在, 故欄位順序不變)
+    //r, 以setOwnKey設值: 欄名為'__proto__'時直接賦值會設定原型(鍵已存在, 故欄位順序不變)
     let r = { ...attrs }
-    Object.defineProperty(r, pk, { value: colNew, writable: true, enumerable: true, configurable: true })
+    setOwnKey(r, pk, colNew)
 
     return r
 }
@@ -195,8 +196,8 @@ async function importModels(fdModels, sequelize, name, opt = {}) {
     //models
     let models = {}
     try {
-        //以定義自有屬性之方式設值: 名稱為'__proto__'時賦值會設定原型而非自有屬性, 該model即不在回傳物件之鍵與值中(第1204項外審)
-        Object.defineProperty(models, model.name, { value: model, writable: true, enumerable: true, configurable: true })
+        //以setOwnKey設值: 名稱為'__proto__'時直接賦值會設定原型而非自有屬性, 該model即不在回傳物件之鍵與值中(第1204項外審)
+        setOwnKey(models, model.name, model)
     }
     catch (err) {
         pm.reject(err)
