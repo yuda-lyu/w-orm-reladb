@@ -2028,6 +2028,44 @@ What to know about these transactions:
 - **The primary key has to be stored as you give it.** A setter on the primary key column, or a `beforeCreate` that rewrites the key, is not supported: the look-up of an existing key uses the value you passed.
 - **`PRIMARY KEY ON CONFLICT ROLLBACK`** (sqlite) is not supported by `insert` of several rows: a key conflict makes the database itself roll back the whole transaction, so the call may reject and leave a part of the rows.
 
+### Rows, fields and `nModified` of a write
+
+**Every item of the array is one row.**
+
+| `data` | `insert`, `insertBulk`, `save` | `del` |
+|---|---|---|
+| `[row, row]`: the same object twice, without a primary key | two rows, each with a key of its own; with `opt.autoGenPk: false` the call rejects. Your object is not changed | each item reports `ok: 0` |
+| `[{}]` | one row without a primary key: a key is generated and the row is written; with `opt.autoGenPk: false` the call rejects | the row reports `ok: 0` |
+| two rows with the same primary key | `insert` writes the first and skips the others, `insertBulk` rejects, `save` applies them in order, so the last value given for a field wins | the first deletes the row, the others report `nDeleted: 0` and `ok: 1` |
+| `{}`, `[]`, `null`, a string, a number | no data: the empty result | `[]` |
+
+A call without data still checks its options, in the same way as a call with data: an `option` that cannot be read, an instance that is closed, and a transaction that has ended or is not a transaction reject, and the `error` event is emitted once. When the options are fine, the empty result is returned and no connection is made.
+
+**A field whose value is `undefined` counts as not given.**
+
+| Where | `undefined` | `null` |
+|---|---|---|
+| a new row (`insert`, `insertBulk`, `save`) | the default of the column, or `NULL` when it has none; a setter of the model is not called | stored as `NULL` |
+| an existing row (`save`) | the stored value stays and does not count as a change | stored as `NULL` |
+| inside the value of a JSON column | written as JSON does it: a key of an object is left out, an item of an array becomes `null` | stored as `null` |
+
+`insertBulk` writes all rows with one statement: when one row of the batch gives a field, the rows that do not give it store `NULL` in it, also when the column has a default.
+
+**A field given to `save` replaces the stored value as a whole.** Objects and arrays in a JSON column are not merged: saving `{ b: 1 }` over `{ a: 1, b: 2 }` leaves `{ b: 1 }`. To change a part, read the value, change it and save all of it.
+
+**`nModified` compares what is stored, not how you wrote it.** `save` of values that are already stored reports `nModified: 0`, writes nothing, runs no update hook and leaves `updatedAt` as it is. This includes values that are written differently but stored the same: a `Date` and its ISO string, `5` and `'5'`, `1.555` in a `DECIMAL(10,2)` column that holds `1.56`, an object in a JSON column, and a value that a setter of the model converts. A key that is not a field of the model and a `VIRTUAL` field are not stored and do not count, unless a setter turns them into a field that is. It takes no additional query.
+
+When the stored value cannot be told from what the driver returns, `save` writes and reports `nModified: 1`, although the content stays the same:
+
+- `DECIMAL` values with more than 15 significant digits, and on sqlite `BIGINT` values beyond the safe integers of JavaScript: they are read back as rounded numbers.
+- a number outside 9 integer digits and 5 decimals in a text column.
+- a value that the database itself changes in a way the model does not show: a trigger, a hook such as `beforeUpdate`, a column whose real type differs from the model.
+- on `postgres`, `mysql` and `mariadb` (not tested), values that are read back in another form than they were sent.
+
+**A `BLOB` column takes bytes in every form.** A typed array (`Uint8Array`, `Float64Array` and the others), a `DataView`, an `ArrayBuffer` and a `SharedArrayBuffer` are stored as the bytes they show, from their `byteOffset` on and for their `byteLength`, as a `Buffer` is; a length of 0 stores empty content. They are read back as a `Buffer`. This holds for `insert`, `insertBulk` and `save`, and saving the same bytes again reports `nModified: 0`. When the column has a setter, the setter receives the value as you gave it. In other columns nothing changes: bytes inside the value of a JSON column are written the way `JSON.stringify` writes them (a `Uint8Array` as `{"0":1,"1":2}`, a `Buffer` as `{"type":"Buffer","data":[1,2]}`, an `ArrayBuffer` as `{}`), so convert them to text yourself, for example to base64.
+
+**A `Blob` or a `File` cannot be stored**, because its content can only be read asynchronously: `insert` and `insertBulk` reject as a whole, and in `save` that row reports `ok: 0`, with `invalid data: a Blob can not be stored at [data[<index>].<field>]`. Give its bytes instead: `Buffer.from(await blob.arrayBuffer())`. A `VIRTUAL` field, a key that is not in the model, and a field whose setter turns the `Blob` into something else are not affected.
+
 ### Closed instances
 
 `init()` hands you an instance you can share across calls through `option.instance`, and `instance.close()` ends it. Once closed, **every function rejects immediately** with a message naming the closed state — including `selectByPk`, which does not fall back to its usual `null`. This matters because a closed instance and "no such row" would otherwise look identical, and a deduplication caller reading that as "not present yet" would re-run the whole batch downstream. Do not keep using an instance after closing it; call `init()` again for a new one.
@@ -2651,9 +2689,29 @@ Nothing changes for a model that already marks a primary key, or when `opt.pk` i
 | the url of an encrypted sqlite file (`opt.useEncryption`) with an `@` or a second `://`, for example `sqlite://user:abc@def`, `sqlite://user:abc@:` or `sqlite://user:abc://def` | accepted, and everything from the first `@` or the second `://` on was ignored without a notice: the file is encrypted with the password `abc` | the constructor throws `invalid username or password in opt.url` | open the file with the part in front of the `@` or of the second `://` (`sqlite://user:abc`), then change the key of the file yourself if you want the longer password |
 | `change` listeners that modify the result | the caller received the modified result | listeners receive a copy | return values from your own code |
 
-Smaller changes: credentials are replaced by `***` in the text of the `error` event also when the thrown value itself produces the text (`toJSON`, `toString`); the value the call rejects with is then the original object. The error for a transaction that has ended is now made by this package: its text ends with `you can no longer use it`, and it has no `sql` property. `can not save data[k].id in 3 tries` is still reported when the key exists but the row cannot be updated, for example a row outside the `defaultScope`. An `opt.modelType` other than `'js'` and `'json'` counts as not given, so the message about a missing model names the `.js` file that is really looked for. An `opt.url` with no `@`, or with more than one, is now reported as `invalid username or password in opt.url` instead of an invalid host or port; so is an `@` or a second `://` after the port (`mssql://user:password@host:1433@x`), which was ignored without a notice before, so that such a url could be used: remove everything after the port. When setting the key of an encrypted sqlite file fails, the connection is closed before the call rejects, so the file does not stay in use. When `genModelsByTabs` replaces a model file that is a hard link, the content under the other name stays as it was, and the detail of `save file catch` (`opt.logDetail`, `opt.funLog`) reads `operation failed (code EISDIR)` instead of the system text.
+Smaller changes: credentials are replaced by `***` in the text of the `error` event also when the thrown value itself produces the text (`toJSON`, `toString`); the value the call rejects with is then the original object (from `wsemi` 1.9.128 on, a copy without these two functions). The text of the event for the whole call is taken from the original value and is the same as the `err` of a row; a value whose text cannot be read (a revoked `Proxy`) is reported as `unknown error` in both. The error for a transaction that has ended is now made by this package: its text ends with `you can no longer use it`, and it has no `sql` property. `can not save data[k].id in 3 tries` is still reported when the key exists but the row cannot be updated, for example a row outside the `defaultScope`. An `opt.modelType` other than `'js'` and `'json'` counts as not given, so the message about a missing model names the `.js` file that is really looked for. An `opt.url` with no `@`, or with more than one, is now reported as `invalid username or password in opt.url` instead of an invalid host or port; so is an `@` or a second `://` after the port (`mssql://user:password@host:1433@x`), which was ignored without a notice before, so that such a url could be used: remove everything after the port. When setting the key of an encrypted sqlite file fails, the connection is closed before the call rejects, so the file does not stay in use. When `genModelsByTabs` replaces a model file that is a hard link, the content under the other name stays as it was, and the detail of `save file catch` (`opt.logDetail`, `opt.funLog`) reads `operation failed (code EISDIR)` instead of the system text.
 
 What did **not** change: a primary key that already exists is skipped and never overwritten, duplicate keys inside one batch count once, `returnList` has the length and the order of the input, rows are written in the order of the input, `insertBulk` rejects on a key conflict, one failed row of `save` or `del` does not stop the others, and `select` and `selectByPk` still reject when closing the connection fails, return the same rows in the same order and leave it to `sequelize` to refuse a transaction that has ended.
+
+### Breaking changes: rows without a key, options of calls without data, `nModified`, bytes (versions after 1.1.104)
+
+| What | Before | Now | What to do |
+|---|---|---|---|
+| `[row, row]`, the same object twice without a primary key, in `insert`, `insertBulk` and `save` | both items got the same generated key: `insert` wrote one row, `insertBulk` rejected, `save` wrote one row | each item is a row with a key of its own | remove duplicates yourself if you relied on it |
+| `[{}]` in `insert`, `insertBulk` and `save` | the empty result, nothing written | a row with a generated key is written, or the call rejects with `opt.autoGenPk: false` | leave empty objects out |
+| `[{}]` in `del` | `[]` | one item with `ok: 0` and `err`, one `error` event | leave empty objects out |
+| `insert`, `insertBulk`, `save`, `del` without data (`{}`, `[]`) and with an `option` that cannot be read, a closed instance, an `option.transaction` that has ended or is not a transaction | the empty result | the call rejects, one `error` event, as with data | handle the rejection; do not pass an instance or a transaction after it has ended |
+| `save` with a field that is `undefined` | counted as a change: `nModified: 1`, an update was sent | the field counts as not given | give `null` to clear a field |
+| a new row with a field that is `undefined`, when the model has a setter for it | the setter was called with `undefined`, and what it set was stored | the setter is not called | give the value, or a default in the model |
+| `save` of values that are stored already but written differently or read back in another form (dates, booleans and JSON on sqlite, numeric text, rounded `DECIMAL`, `BIGINT` on mssql, values converted by a setter), or with a `VIRTUAL` field | `nModified: 1`, the row was written again, update hooks ran and `updatedAt` changed | `nModified: 0`, nothing is written | do not use a repeated `save` to refresh `updatedAt` or to run hooks |
+| `save` of a value that equals the stored one, in a field whose setter converts it to another | skipped, `nModified: 0` | the converted value is written, `nModified: 1` | give the value the setter expects |
+| `save` in which the only change is a key of `setterMethods` that is not a field itself but sets one | skipped, `nModified: 0` | the field is written, `nModified: 1` | leave the key out when you do not want it applied |
+| a typed array, a `DataView`, an `ArrayBuffer` or a `SharedArrayBuffer` in a `BLOB` column | a text was stored without a notice: `new Uint8Array([1, 2, 3])` as the bytes of `1,2,3`, a `DataView` as those of `[object DataView]`; `insertBulk` on mssql rejected | the bytes are stored | rows that were written this way hold the text: write them again |
+| a `Blob` or a `File` in a field that is stored | `[object Blob]`, or `{}` in a JSON column, was stored without a notice; text columns, and `insertBulk` on mssql, rejected with another message | `insert` and `insertBulk` reject, the row of `save` reports `ok: 0` | give `Buffer.from(await blob.arrayBuffer())` |
+| content of length 0 (`Buffer.alloc(0)`, `''`, `[]`) in a `BLOB` column on mssql, in `insert` and `save` | failed with an error of the protocol stream | empty content is stored, as on sqlite | none |
+| the text of the `error` event of a whole call when the text of the thrown value cannot be read | `***` | `unknown error`, as in the `err` of a row | compare with `unknown error` |
+
+What did **not** change: the shape of all results, the values that are stored apart from the bytes above, and the empty result of a call without data and without a wrong option.
 
 ## Documentation
 To view documentation or get support, visit [docs](https://yuda-lyu.github.io/w-orm-reladb/WOrm.html).

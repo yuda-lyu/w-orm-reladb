@@ -132,11 +132,13 @@ describe('原始碼盤點(R17、R-DIAG-01)', function() {
         assert.strictEqual((code.match(/\bgetErrorMessage\(/g) || []).length, 3)
         assert.deepStrictEqual(code.match(/\bgetErrMsg\(.*$/gm).sort(), [
             'getErrMsg(err)', //getRowErr
+            'getErrMsg(err))', //outErr: 交出遮罩後之副本時, 記下原值之文字供emitError使用
             'getErrMsg(err, isstr(err) || isOwnErr(err)))', //emitError: 只有已處置之文字與固定詞彙不再遮罩
             'getErrMsg(err, own = false) {',
             'getErrMsg(err.parent)', //getRowErr
         ].sort())
         assert.strictEqual(code.split('.emit(\'error\'').length - 1, 1, 'error事件只由emitError發出')
+        assert.strictEqual(code.split('outTexts.get(err) || getErrMsg(').length - 1, 1, 'error事件之文字先取outErr所記者')
         assert.strictEqual(s.split('err: getErrMsg(').length - 1, 0, '逐筆err須經getRowErr')
         let errs = s.match(/^\s*err: .*$/gm).map((v) => v.trim())
         /* eslint-disable no-template-curly-in-string */ //比對src之原始碼文字(含樣板字串之${})
@@ -176,7 +178,7 @@ describe('原始碼盤點(R17、R-DIAG-01)', function() {
             'pm.reject(si.err)', //createStorage: model載入失敗之固定詞彙
         ].sort())
         assert.deepStrictEqual(err.sort(), [
-            'return own ? err : diag.err(err)',
+            'let r = diag.err(err)', //outErr
             'throw diag.err(errSeq)',
             'throw diag.err(err)',
             'throw diag.err(err)',

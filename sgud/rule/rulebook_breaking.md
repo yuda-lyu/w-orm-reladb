@@ -224,3 +224,23 @@
 | `genModelsByTabs`:寫檔失敗之 `logDetail` 細節;目標為硬連結 | 系統原文;一併改到另一名稱之內容 → `operation failed (code <碼>)`;另一名稱不變(R29) |
 
 不變:主鍵已存在者略過且不覆寫、同批重複主鍵只計首筆、`returnList` 等長同序、寫入順序、`insertBulk` 對主鍵衝突整批 reject、`save` 與 `del` 單筆失敗不中斷整批、reject 之值(原錯誤或其遮罩複本)、`select` 與 `selectByPk` 之結果與次序、對已結束交易之錯誤訊息、關閉失敗之 reject;`opt.url` 之帳密不含 `%` 而原可使用者(含非 ASCII 字元)與未加密之 sqlite。
+
+## 破壞性變更紀錄(2026-12-26;統一規格 2026-12-26 增訂;適用於 1.1.104 之後之版本;R37–R39、R7)
+
+| 站點與輸入 | 改前 → 改後 |
+|---|---|
+| `insert`、`insertBulk`、`save`:同一物件於陣列內出現多次而未帶主鍵 | 各列得同一個自動產生之主鍵(`insert` 只寫一列,`insertBulk` 整批 reject,`save` 只寫一列) → 各自補值,各為一列(R37) |
+| `insert`、`insertBulk`、`save`:`[{}]` | 空結果 → 一列沒有主鍵之資料:補值而新增一列,`autoGenPk` 為 `false` 者整批 reject(R37) |
+| `del`:`[{}]` | `[]` → 該筆 `ok:0` 附 `err`,`error` 事件一次(R37) |
+| `insert`、`insertBulk`、`save`、`del`:沒有資料而 `option` 或其成員不可讀、實例已關閉或為載入 model 失敗者、交易已結束或不是交易物件 | 空結果(`insert` 之 `option.returnList` 不可讀者原即 reject) → 整批 reject,`error` 事件恰一次,與有資料時相同(R37) |
+| `save`:值為 `undefined` 之欄(更新) | 算改動,`nModified:1` 且送出更新 → 視為未給,不算改動(R38) |
+| `insert`、`insertBulk`、`save` 之新增:值為 `undefined` 而該欄有 setter | setter 以 `undefined` 被呼叫,其所設之值被存入 → 不呼叫(R38) |
+| `save`:所給之值與現值寫法不同而存入後相同(sqlite 之日期、布林、JSON;數字文字;捨入後之 `DECIMAL`;mssql 之 `BIGINT`、`TIME`、`CHAR`;經 setter 轉換者),或另給 `VIRTUAL` 欄 | `nModified:1`,重寫該列,觸發更新類 hook,`updatedAt` 更新 → `nModified:0`,不執行更新(R38) |
+| `save`:所給之值恰等於現值,而 setter 會轉換為另一值 | 略過,`nModified:0` → 寫入轉換後之值,`nModified:1`(R38) |
+| `save`:唯一之改動為 model 之 `setterMethods` 所定而本身不是欄位之鍵(由其 setter 設他欄) | 略過,`nModified:0` → 寫入所設之欄,`nModified:1`(R38) |
+| `insert`、`insertBulk`、`save`:`BLOB` 欄之型別陣列、`DataView`、`ArrayBuffer`、`SharedArrayBuffer` | 靜默存成文字(mssql 之 `insertBulk` 為 reject) → 存入所指之位元組(R39) |
+| 同上三函數:會存入資料庫之 `Blob`、`File` | 靜默存成 `[object Blob]` 或 `{}`(字串類欄、mssql 之 `insertBulk` 與整數欄原即以他種訊息拒絕) → `insert`、`insertBulk` 整批 reject,`save` 該筆 `ok:0`(R39) |
+| mssql 之 `insert`、`save`:`BLOB` 欄之長度 0 內容 | 由伺服器以通訊協定錯誤拒絕 → 存為長度 0(R39) |
+| 整批之 `error` 事件文字:拋出之值取不到文字(已撤銷之 Proxy) | `***` → `unknown error`,同逐筆 `err`(R7) |
+
+不變:各函數回傳之形狀、存入之內容(上列各項除外)、沒有資料而選項皆合格者之空結果、同批同主鍵之處置、`save` 給定之欄整個取代現值、`autoInsert` 只有 `false` 不新增。

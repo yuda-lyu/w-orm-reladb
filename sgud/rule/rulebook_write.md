@@ -156,3 +156,63 @@
 
 - **規則**:`emitChange` 於有訂閱者時才發出,結果以 `cloneDeep(res)` 交出,訂閱函數改寫時不影響呼叫端所得之回傳值;無訂閱者時不複製。五個寫入函數與 `save` 逐筆插入所發者共用此出口。`data` 仍為本次操作所用之複本(既有)。
 - **盤點**:`rg -n "ee\.emit\('change'" src/` → 1 處;`rg -n "emitChange\(" src/` → 7 處 = 定義 1 + 五個寫入函數各 1 + `save` 之逐筆插入 1。測試:`test/api-constraint.mjs` 之〈change 事件之結果為複本〉段。
+
+## R37 一批之列、沒有資料、同批同主鍵(2026-12-26;統一規格 2026-12-26 增訂)
+
+- **規則**:
+  1. **陣列之每一元素為一列**。同一物件出現多次而未帶主鍵者各自補值:`snap` 經 `cloneRows(data)` 複製(`cloneDeep` 會保留陣列內之共用參照,於其上補主鍵即數列同鍵),同一物件第二次起另行複製,其餘各列與改前相同。呼叫端之物件不變。
+  2. **`[{}]` 為一列沒有主鍵之資料**,與較長陣列內之同一元素同處置:`insert`、`insertBulk`、`save` 依 `opt.autoGenPk` 補值或整批 reject,`del` 該筆 `ok: 0`。只有繼承欄之元素亦同。不在陣列內之單一 `{}` 仍為沒有資料。
+  3. **「有沒有資料」之唯一判定為 `hasRows(data)`**(`iseobj`、`isearr`,或唯一元素為 `isobj`);`isearr([{}])` 為 `false`,故不得單用 `isearr`。
+  4. **沒有資料者仍檢核選項**:順序為 `isUnreadableData`(R23)→ 讀取 `option` 各成員 → `procClosed` → `chkTxOpen` → `viewTx` → 所給實例之 `getMd` → 回空結果。各步與有資料時為同一段程式,故判定、訊息、`error` 事件次數相同;不連線、不載入 model。新增選項之檢核須置於 `if (!bRows)` 之前。
+  5. **同批同主鍵依序套用**:`insert` 以首筆寫入,`insertBulk` 整批 reject,`save` 各欄以最後一筆所給者為準,`del` 首筆刪除而其後為未命中。
+- **站點**(四個寫入函數皆套用;`delAll` 之第一個參數為條件,不適用):
+
+| 入口 | `hasRows` | 選項檢核於空結果之前 | `getMd` |
+|---|---|---|---|
+| `insert` | 已套 | 已套(含 `returnList`) | 已套 |
+| `insertBulk` | 已套 | 已套 | 已套 |
+| `save` | 已套 | 已套(含 `autoInsert`) | 已套 |
+| `del` | 已套 | 已套 | 已套 |
+
+- **盤點**:`rg -n "hasRows\(" src/WOrmReladb.mjs` → 5 處 = 定義 1 + 四入口各 1;`rg -n "!bRows\) \{" src/WOrmReladb.mjs` → 4 處;`rg -n "getMd\(si\)" src/WOrmReladb.mjs` → 9 處 = 定義 1 + 四入口各 2;`rg -n "cloneRows\(" src/WOrmReladb.mjs` → 1 處(`snap`;定義為箭頭函數)。
+- **測試**:`test/api-rowinput.mjs`(sqlite 與 mssql 共用,由 `api-sqlite.test.mjs`、`api-mssql.test.mjs` 引入)之 R37-1 至 R37-4 各段。選項檢核以「同一份 `option` 給有資料者與七種沒有資料者,結果與事件逐項相同」斷言。
+- **已知限制**:`option.instance` 為另一物件所建者(其內沒有本物件之 `opt.cl`),有資料時因取不到 model 而失敗,沒有資料時不檢出。
+
+## R38 值為 `undefined` 之欄、`save` 之內容相同、欄之取代(2026-12-26;統一規格〈insert〉〈save〉2026-12-26 增訂)
+
+- **規則**:
+  1. **值為 `undefined` 之欄視為未給**:寫入前一律經 `dropUndef(v)` 去除。新增由資料表之預設值決定(沒有者為 `NULL`),更新保留現值且不算改動。sequelize 於 SQL 內本即略過此類欄,惟新增時仍以 `undefined` 呼叫 model 之 setter,其所設之值會被存入,故須先去除而不得倚賴 sequelize。JSON 欄內層之 `undefined` 不處置,由 `JSON.stringify` 決定(物件之鍵不存,陣列之元素存 `null`),比對亦以序列化後之文字為準,故再存同值為內容相同。
+  2. **內容相同以存入後之內容判定**(`isSameRow(md, v, cur)`):先直接比對;不同者以 `md.build` 取得 setter 與型別轉換後之值,再以該方言之 `queryGenerator.format` 取得更新時實際綁定之值,交 `isSameStored` 與現值比對。**不增加查詢**。相同者不執行更新(不觸發更新類 hook,`updatedAt` 不變)。model 有 setter 者不得直接比對所給之值:所給之值恰等於現值而經 setter 後不同者須寫入。比對之範圍為 model 之欄位與其 `setterMethods` 所定之鍵(可不是欄位而設他欄,只取欄位即漏寫);`VIRTUAL` 欄與其餘之鍵不寫入,不算改動。
+  3. **誤判為相同即漏寫**,故 `isSameStored`(`src/isSameStored.mjs`)只收必然存成現值之對應,分辨不出者回 `false` 而照常寫入。各對應以 sqlite 與 mssql 實測;其他方言只比對值與送出之值本身。新增一種對應時,須同時補「值相近而存入後不同」之反例。
+  4. **給定之欄整個取代現值**,JSON 欄之物件與陣列不合併內層(關聯式後端之合併深度,規格〈save〉)。
+  5. **`autoInsert` 僅嚴格 `false` 不新增**,其餘(含 `null`、`0`、`''`、`'false'`)視為未給(R30)。
+- **`isSameStored` 之對應表**:
+
+| 現值之形態 | 送出之值 | 判為相同之條件 | 方言 |
+|---|---|---|---|
+| 任意 | 任意 | 所給之值或實際綁定之值(布林作 `1`、`0`,`BigInt` 作文字)與現值全等 | 全部 |
+| 數字 | 數字或數字文字(有效位數 15 位內或安全整數) | 數值相等;整數類欄不收帶小數點之文字 | sqlite、mssql |
+| 數字,`DECIMAL` | 同上 | 四捨五入至該欄小數位後相等,且現值於該小數位下不逾 15 位 | mssql |
+| 數字,`REAL` | 同上 | `Math.fround` 後相等 | mssql |
+| 文字,字串類欄 | 數字(整數 9 位、小數 5 位內) | `String(v)` 相等 | sqlite、mssql |
+| 文字,`BIGINT` | 數字 | `String(v)` 相等 | mssql |
+| 文字,`CHAR(n)` | 文字 | 補空白至 n 後相等 | mssql |
+| `Date`,`TIME` | `HH:mm:ss[.SSS]` | 為 1970-01-01 之該時刻 | mssql |
+
+- **站點**:`insert`(`createOne` 之引數)、`insertBulk`(`bulkCreate` 之引數)、`saveOne`(更新用之 `vOwn`、新增之引數)皆套 `dropUndef`;`del` 不讀取其他欄,不適用。盤點:`rg -n "dropUndef" src/WOrmReladb.mjs` → 5 處 = 定義 1 + 站點 4;`rg -n "isSameRow\(" src/WOrmReladb.mjs` → 2 處 = 定義 1 + `saveOne` 1;`rg -n "md\.create\(|bulkCreate\(" src/WOrmReladb.mjs` 之各處引數皆已去除 `undefined`(`createOne` 由其呼叫端去除)。
+- **測試**:`test/unit-samestored.test.mjs`(判定表,含反例與其他方言)、`test/api-rowinput.mjs` 之 R38-1 至 R38-4(真資料庫:同值與另一寫法再存不呼叫 `md.update`、內容不變;不同值所存者等同於另一列直接新增所存者)。
+- **已知限制**(同值再存仍為 `nModified: 1`,內容不變):`DECIMAL` 逾 15 位有效位數;sqlite 之 `BIGINT` 以文字或 `BigInt` 給而逾安全整數;字串類欄收上表範圍外之數字;`beforeValidate`、`beforeUpdate` 等 hook 或觸發器改寫寫入值者;實際欄型別與 model 不一致者(如實為 `uniqueidentifier` 而讀回為大寫、`datetime` 之 1/300 秒進位);`postgres`、`mysql`、`mariadb`(未實測)讀回之形態與送出者不同者。sqlite 之 `BIGINT` 逾安全整數而以數字給者,現值讀回即已失真,相鄰之數可能判為相同(既有,該值以 JavaScript 數字本即無法分辨)。鍵名為「JSON 欄名.鍵名」者不視為欄位:只給此類鍵時不寫入;另有他欄改動時,sequelize 於該次更新把該 JSON 欄整個取代為只含該鍵之物件(既有)。
+
+## R39 `BLOB` 欄之位元組值、`Blob` 不可存入(2026-12-26)
+
+- **規則**:
+  1. **`BLOB` 欄收到之型別陣列、`DataView`、`ArrayBuffer`、`SharedArrayBuffer` 一律換為 `Buffer`**(所指範圍之位元組,含 `byteOffset` 不為 0 與長度 0),`Buffer`、字串、數字陣列不動。sequelize 之 `BLOB` 只認 `Buffer` 與陣列,其餘取 `toString()` 之文字存入而不報錯。非 `BLOB` 欄不動;JSON 欄內層依 `JSON.stringify`。
+  2. **會存入資料庫之 `Blob`(含 `File`)一律拒絕**,固定詞彙 `invalid data: a Blob can not be stored at [data[k].<欄>]`(不回顯值):`insert`、`insertBulk` 整批 reject,`save` 該筆 `ok: 0`。例外為不會存入 `Blob` 者:`VIRTUAL` 欄、非 model 之鍵、由 setter 轉為他值者、JSON 欄而自帶 `toJSON` 者(存其內容)。
+  3. **欄有 setter 者以存入之值判定**(`src/cvBytes.mjs`):無 setter 之欄所給之 `Blob` 先行拒絕(`DATE`、`DATEONLY` 欄於建立實例時會換為無效日期,並由 moment 輸出棄用警告至 console);其餘含此類值之列以 `md.build` 取得各欄存入之值;setter 收到所給之值(不先轉換),其原樣設入 `BLOB` 欄者才換為 `Buffer`。不含此類值之列不建立實例。
+  4. **不就地改寫列**:`cloneDeep` 不複製帶自訂標籤之列、`SharedArrayBuffer`、`BigInt64Array`、`BigUint64Array`、`Float16Array`,故有異動者另建新物件。
+  5. **次序**:`normPks` → `procBytes` → `chkDates` → 寫入。先於 `chkDates`,令 `DATE` 欄之 `Blob` 於 `save` 為該筆失敗而非整批 reject。
+  6. **判定用 `instanceof`,不用 wsemi 之 `isab`、`isblob`**:每列每欄皆判定一次,後兩者每次需數微秒。
+  7. **mssql 之長度 0**:驅動以值之長度宣告參數,長度 0 之 `Buffer` 宣告為 `varbinary(0)` 而整句被拒。以 sequelize 之 `beforeQuery` hook(`fixEmptyBinary`)於該次查詢物件改宣告長度 1,值仍為長度 0;不改動 sequelize 與驅動之共用物件。
+- **站點**:`insert`、`insertBulk`、`save` 三處皆已套;`del`、`selectByPk` 只讀主鍵,`select`、`delAll` 之條件由 `cvFind` 拒收位元組值,不適用。盤點:`rg -n "procBytes\(" src/WOrmReladb.mjs` → 4 處 = 定義 1 + 站點 3;`rg -n "fixEmptyBinary" src/WOrmReladb.mjs` → 3 處 = 註解 1 + 定義 1 + 登記 1。
+- **測試**:`test/api-rowinput.mjs` 之 R39-1、R39-2(sqlite 與 mssql 共用;12 種型別陣列、`DataView`、兩種 `ArrayBuffer`、`Buffer`、長度 0 × 四種寫入路徑,應存之位元組由測試自行列出;同值再存不呼叫 `md.update`)。
+- **已知限制**:setter 自行複製位元組(如 `Uint8Array.from(v)`)後設入者,或 `beforeCreate` 等 hook 設入 `Buffer` 以外之位元組值者,仍存成文字;他 realm 之 `ArrayBuffer`、`SharedArrayBuffer`、`Blob` 不認得(型別陣列與 `DataView` 不受影響);`cloneDeep` 不複製之位元組值(見 4.)於呼叫後、寫入前被改寫者,存入改寫後之內容。`postgres`、`mysql`、`mariadb` 未實測。

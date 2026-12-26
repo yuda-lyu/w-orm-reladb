@@ -360,8 +360,11 @@ describe('站點盤點(原始碼掃描, R22、R23)', function() {
         assert.ok(/let pickOpt = \(optIn, k, isOk, def\) => \{\n\s+let v = readOpt\(optIn, k\)\n\s+if \(isOk\(v\)\) \{\n\s+return v\n\s+\}\n\s+if \(chkReadable\(v\) !== ''\) \{\n\s+throw new Error\(getUnreadableMsg\(`opt\.\$\{k\}`\)\)\n\s+\}\n\s+return def\n\}/.test(src), 'pickOpt之本體')
     })
 
-    it('寫入入口: 4個iseobj/isearr判為無效之分支內先探針(isUnreadableData), insert另含returnList之讀取', function() {
-        assert.strictEqual(count(src, /if \(!iseobj\(data\) && !isearr\(data\)\) \{\n\s+if \(isUnreadableData\(data\)\) \{\n\s+return procUnreadableData\('(insert|insertBulk|save|del)'\)/g), 4)
+    it('寫入入口: 4個hasRows判為沒有資料之後先探針(isUnreadableData), 空結果之回傳在選項檢核之後(R37)', function() {
+        assert.strictEqual(count(src, /let bRows = hasRows\(data\)\n\s+if \(!bRows && isUnreadableData\(data\)\) \{\n\s+return procUnreadableData\('(insert|insertBulk|save|del)'\)/g), 4)
+        assert.strictEqual(count(src, /transaction = viewTx\(transaction\)\n\n\s+\/\/check[^\n]*\n\s+if \(!bRows\) \{\n\s+if \(si !== null\) \{\n\s+getMd\(si\)\n\s+\}\n\s+return /g), 4)
+        assert.strictEqual(count(src, /!bRows/g), 8, '除上列兩處外不得另有依有無資料而提前返回者')
+        assert.strictEqual(count(src, /!iseobj\(data\) && !isearr\(data\)/g), 0, '不得以iseobj、isearr自行判定有無資料([{}]會被當成沒有資料)')
         for (let mode of ['insert', 'insertBulk', 'save', 'del']) {
             assert.ok(src.indexOf(`return procUnreadableData('${mode}')`) >= 0, mode)
             assert.ok(src.indexOf(`snap('${mode}'`) >= 0, `snap須帶${mode}`)

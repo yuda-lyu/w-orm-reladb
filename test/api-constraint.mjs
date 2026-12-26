@@ -1945,7 +1945,7 @@ export function defineConstraintSuites(label, getOpt, hooks = {}) {
 
                 let uq = (parent) => () => new Sequelize.UniqueConstraintError({ message: 'Validation error', parent })
                 //[名稱, 產生拋出值之函數, 逐筆之err, 整批之error事件文字(未列者同逐筆之err)]
-                //整批者: UniqueConstraintError為其message; 已撤銷之Proxy讀不到內容, 遮罩出口交出Error('***')(R17)
+                //整批者: UniqueConstraintError為其message; 其餘同逐筆者
                 let cases = [
                     ['new Error(\'x\')', () => new Error('x'), 'x'],
                     ['字串', () => 'x', 'x'],
@@ -1954,7 +1954,7 @@ export function defineConstraintSuites(label, getOpt, hooks = {}) {
                     ['undefined', () => undefined, 'unknown error'],
                     ['{ message: 1 }', () => ({ message: 1 }), '1'],
                     ['Object.create(null)', () => Object.create(null), '{}'],
-                    ['已撤銷之Proxy', mkRevoked, 'unknown error', '***'],
+                    ['已撤銷之Proxy', mkRevoked, 'unknown error', 'unknown error'],
                     ['UniqueConstraintError而無parent', uq(undefined), 'Validation error'],
                     ['UniqueConstraintError之parent無訊息', uq(new Error('')), 'Validation error'],
                     ['UniqueConstraintError之parent有訊息', uq(new Error('cause')), 'cause', 'Validation error'],

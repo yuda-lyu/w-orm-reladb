@@ -567,7 +567,7 @@ describe('unit-insert-tx', function() {
             for (let fn of ['insert', 'insertBulk']) {
                 let { log, r, evs } = await run(MS, fn, TWO, { createErr: mkRevoked })
                 assert.equal(r.rejected, true)
-                assert.deepEqual(evs, ['***'], '讀不到內容之值於遮罩出口為***(R17)')
+                assert.deepEqual(evs, ['unknown error'], '原值取不到文字者為固定詞彙, 同逐筆err(R7)')
                 assert.deepEqual(log.filter((v) => v === 'rollback'), ['rollback'])
             }
         })
@@ -665,12 +665,15 @@ describe('unit-insert-tx', function() {
             return [...(await run(ex, 'insert', TWO, { createErr })).evs, ...(await run(ex, 'insertBulk', TWO, { createErr })).evs]
         }
 
-        it('取文字時才產生憑證之外來值(toJSON、toString、message之toJSON): 逐筆err與整批之error事件文字相同, 皆遮為***', async function() {
+        //reject之值依wsemi而不同(至1.9.127為原物件, 1.9.128起為不含該兩函數之複本), 文字則一律取自原值再遮罩
+        it('取文字時才產生憑證之外來值(toJSON、toString、message之toJSON)與訊息含憑證之Error: 逐筆err與整批之error事件皆為原值之文字而遮為***', async function() {
             let toJSON = () => ({ p: 'S3cretPw' })
             for (let [err, exp] of [
                 [{ toJSON }, '{"p":"***"}'],
                 [{ toString: () => 'at S3cretPw' }, 'at ***'],
                 [Object.assign(new Error('x'), { message: { toJSON } }), '{"p":"***"}'],
+                [{ toString: () => 'plain' }, 'plain'],
+                [new Error('bad S3cretPw'), 'bad ***'],
             ]) {
                 assert.deepEqual(await one('S3cretPw', err), [exp, exp])
                 assert.deepEqual(await batch('S3cretPw', () => err), [exp, exp])

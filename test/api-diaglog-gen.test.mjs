@@ -113,7 +113,7 @@ let reSql = /^genModelsByDB sql \{ stmt: '[A-Z]+' \}$/
 let getClosedPort = () => new Promise((resolve, reject) => {
     let srv = net.createServer()
     srv.on('error', reject)
-    srv.listen(0, () => {
+    srv.listen(0, '127.0.0.1', () => {
         let port = srv.address().port
         srv.close(() => resolve(port))
     })
@@ -419,7 +419,7 @@ describe('diaglog genModelsByDB', function() {
         it('R17-7f 連線失敗(目標埠無服務)reject, 不再resolve空結果; 診斷輸出先寫出且不含錯誤原文與憑證', async function() {
             let port = await getClosedPort()
             let t0 = Date.now()
-            let { rej, out, err } = await genByDBRej({}, { dialect: 'mssql', host: 'localhost', port, username: CALL_USER, password: CALL_PW })
+            let { rej, out, err } = await genByDBRej({}, { dialect: 'mssql', host: '127.0.0.1', port, username: CALL_USER, password: CALL_PW })
             assert.ok(rej instanceof Error, String(rej))
             assert.ok(Date.now() - t0 < 30000, 'reject不應久懸')
             assert.deepStrictEqual(out, [])

@@ -58,9 +58,17 @@
 | R34 | 寫入完成後之關閉失敗不改寫結果 | `rulebook_write.md` |
 | R35 | `change` 事件之結果為複本 | `rulebook_write.md` |
 | R36 | `opt.url` 之帳密以百分比編碼書寫 | `rulebook_conn.md` |
+| R37 | 一批之列、`[{}]`、沒有資料時之選項檢核、同批同主鍵 | `rulebook_write.md` |
+| R38 | 值為 `undefined` 之欄、`save` 之內容相同與欄之取代 | `rulebook_write.md` |
+| R39 | `BLOB` 欄之位元組值、`Blob` 不可存入 | `rulebook_write.md` |
 
 ## 已知限制(文件化)
 
+- **`save` 之同值再存仍回 `nModified: 1` 者(R38)**:讀回已失真或 model 看不出之改寫,無從判定而照常寫入,內容不變;範圍見 R38〈已知限制〉。
+- **`insertBulk` 各列欄位不一(R38)**:全批為單一語句,同批他列給了某欄者,未給之列存為 `NULL` 而非資料表之預設值(sqlite、mssql 實測;sequelize 之行為)。
+- **mssql 之 `BLOB` 欄(既有,未改)**:`insert`、`save` 給 `null` 而現值不是 `NULL` 者,以及 `insertBulk` 給字串或數字陣列者,由伺服器拒絕(參數型別不符或語法錯誤),不寫入。`insertBulk` 給 `null`、未給該欄、`insert` 與 `save` 給字串或數字陣列者正常。
+- **字串類欄給 `Buffer`(既有,未改)**:sequelize 不拒絕,sqlite 存為二進位內容,mssql 以 UTF-16 解讀而存成他字(R39 只處置 `BLOB` 欄)。
+- **帶自訂 `Symbol.toStringTag` 之列(既有,未改)**:`cloneDeep` 不複製此類物件,補上之主鍵會寫回呼叫端之物件;同一物件第二次起出現者另行複製(R37)。
 - **提交已生效而回覆遺失(R33)**:連線恰於提交時中斷者,`insert`、`insertBulk` 為 reject 而各列已寫,無從分辨。自帶主鍵者以 `insert` 重試不會重複;自動產生主鍵者須先查再決定。
 - **`insert` 不包交易之兩種方言(R33)**:`postgres` 與加密之 sqlite 中途失敗時,其前各筆留下。
 - **回復曾有子交易之巢狀交易(R33)**:sequelize 6 把上一層改為與最近所開之子交易同名,故回復該層只回到該子交易開始之處,其前之寫入留下,不論由誰寫入(不經本套件亦同,實測)。不處理;須全部回復者回復最外層。
@@ -78,7 +86,7 @@
 - **`PRIMARY KEY ON CONFLICT ROLLBACK` 之 sqlite 表(R33)**:撞主鍵使資料庫自行回復整個交易,多筆 `insert` 可能 reject 而留下部分資料。不處理。
 - **hook 內之讀寫須帶入 `options.transaction`、自行管理之交易須以 `option.transaction` 傳入(R33)**:多筆 `insert` 於另一條連線之交易內進行,否則等到鎖逾時而整批 reject。
 - **錯誤文字為資料庫原文(R7)**:`err` 與 `error` 事件之文字只遮憑證,可能含資料值(mssql 之唯一約束訊息含衝突欄位之值)。是否記錄、是否給前端由使用端處理,不得原樣回給遠端。
-- **reject 之值本身**:取文字時才產生憑證之外來值(帶 `toJSON` 或 `toString` 者)只有 `error` 事件之文字與逐筆 `err` 被遮罩;reject 之值為原物件(遮罩複本之規則在 wsemi 之 `diag.err`)。
+- **reject 之值本身**:取文字時才產生憑證之外來值(帶 `toJSON` 或 `toString` 者)只有 `error` 事件之文字與逐筆 `err` 被遮罩;reject 之值為原物件(遮罩複本之規則在 wsemi 之 `diag.err`)。wsemi 1.9.128 起 `diag.err` 對此類值改回不含該兩函數之複本,故 reject 之值不再含憑證。`error` 事件之文字與逐筆 `err` 於兩版皆取自原值(R7)。
 - **`AggregateError` 之文字**:有訊息者只取其訊息;沒有訊息者取其 `errors` 各項之訊息,以 `; ` 相接(wsemi 1.9.127 起),各項亦無訊息者為 `unknown error`。`errors` 之某項本身又為沒有訊息之 `AggregateError` 時,該項不再往下取。由 wsemi 之 `getErrorMessage` 決定,本套件不自行處理。
 - **(已修,第 210 項,見 R19;原為第 209 項查證時之範圍外發現)sqlite 之 storage 無法開啟(路徑為資料夾、無權限等 `SQLITE_CANTOPEN`)時,`select` 等操作永不 settle**:sequelize 6.37.1 sqlite 之 `connectionManager.connections` 保留開啟失敗之 `Database`,`sequelize.close()` 對它呼叫 `close(callback)` 而 callback 永不觸發(sqlite3 於未開啟之 Database 把 close 排入佇列)。純 sequelize(不經本套件)可重現(`query` reject 後 `close()` 6 秒未 settle);本套件各函數於 `finally` 之 `closeSequelize` 即卡住,reject 不會送出(探測 `dirProbe2.mjs`、`closeHang.mjs` 在證據夾)。`genModelsByDB`(w-auto-sequelize)不受影響(其不等待 close)。本套件於 `closeSequelize` 先移除未開啟之 Database 而修正(R19;不採逾時)。
 - sequelize 自身於提交失敗時以 `console.warn` 輸出 `Committing transaction <id> failed with error "<驅動訊息>"`(例:sqlite 他方持有讀取鎖而 `COMMIT` 得 `SQLITE_BUSY`;多筆 `insert` 自第 1534 項起亦用交易,出現之機會增加),不經本出口、不攔截;於回滾失敗時亦以 `console.warn` 輸出 `Rolling back transaction <id> failed with error "<驅動訊息>"`(例:連線已被中斷後對交易 `rollback`),不經本出口;訊息含驅動錯誤文字(實測僅見連線狀態訊息與 `ROLLBACK;`,未見資料值),與 R17 已知限制③同類。

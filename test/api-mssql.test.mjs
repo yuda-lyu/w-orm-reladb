@@ -12,6 +12,7 @@ import { defineFloatSuites } from './api-float.mjs'
 import { definePkGivenSuites } from './api-pkgiven.mjs'
 import { definePkOwnSuites } from './api-pkown.mjs'
 import { defineConstraintSuites } from './api-constraint.mjs'
+import { defineRowInputSuites } from './api-rowinput.mjs'
 import { defineConnErrSuites } from './api-connerr.mjs'
 import { defineTdsEncryptRealSuites } from './api-tdsencrypt-real.mjs'
 import { defineUrlCredRealSuites } from './api-urlcred-real.mjs'
@@ -25,6 +26,7 @@ let execFileAsync = promisify(execFile)
 let ctName = 'worm-test-mssql'
 let ctImage = 'mcr.microsoft.com/mssql/server:2022-latest'
 let saPassword = 'Worm#Mssql2026'
+let ctHost = '127.0.0.1' //容器對外之位址, 只綁本機, 不對區域網路開放
 let ctPort = null //容器對外埠, 由getFreePort動態取得, 避免與既有MSSQL服務衝突
 let sqAdmin = null //以sa長駐之連線, 供案中即時查看伺服器端狀態
 
@@ -35,12 +37,12 @@ let delay = (ms) => {
     })
 }
 
-//getFreePort, 由系統配發空閒埠
+//getFreePort, 由系統配發空閒埠(與容器綁於同一位址)
 let getFreePort = () => {
     return new Promise((resolve, reject) => {
         let srv = net.createServer()
         srv.on('error', reject)
-        srv.listen(0, () => {
+        srv.listen(0, ctHost, () => {
             let port = srv.address().port
             srv.close(() => {
                 resolve(port)
@@ -75,7 +77,7 @@ let startContainer = async () => {
     for (let i = 0; ; i++) {
         ctPort = await getFreePort()
         try {
-            await docker(['run', '-d', '--rm', '--name', ctName, '-e', 'ACCEPT_EULA=Y', '-e', `MSSQL_SA_PASSWORD=${saPassword}`, '-p', `${ctPort}:1433`, ctImage])
+            await docker(['run', '-d', '--rm', '--name', ctName, '-e', 'ACCEPT_EULA=Y', '-e', `MSSQL_SA_PASSWORD=${saPassword}`, '-p', `${ctHost}:${ctPort}:1433`, ctImage])
             break
         }
         catch (err) {
@@ -188,7 +190,7 @@ let encInfo = async ({ pid }) => {
 
 let getOpt = (ex = {}) => {
     return {
-        url: `mssql://username:password@localhost:${ctPort}`,
+        url: `mssql://username:password@${ctHost}:${ctPort}`,
         db: 'worm',
         cl: 'users',
         fdModels: './models',
@@ -200,7 +202,7 @@ let getOpt = (ex = {}) => {
 before(async function() {
     this.timeout(600000) //含拉取映像與服務啟動
     await startContainer()
-    sqAdmin = new Sequelize('master', 'sa', saPassword, { dialect: 'mssql', host: 'localhost', port: ctPort, logging: false, pool: { min: 1, idle: 3600000 }, dialectOptions: { options: { trustServerCertificate: true } } })
+    sqAdmin = new Sequelize('master', 'sa', saPassword, { dialect: 'mssql', host: ctHost, port: ctPort, logging: false, pool: { min: 1, idle: 3600000 }, dialectOptions: { options: { trustServerCertificate: true } } })
     await sqAdmin.authenticate()
 })
 
@@ -223,6 +225,7 @@ defineFloatSuites('mssql', getOpt)
 definePkGivenSuites('mssql', getOpt)
 definePkOwnSuites('mssql', getOpt)
 defineConstraintSuites('mssql', getOpt, { waitBlocked })
+defineRowInputSuites('mssql', getOpt)
 defineConnErrSuites('mssql', getOpt, { kill: killSessions, sleepSql: `WAITFOR DELAY '00:00:30'` })
-defineTdsEncryptRealSuites('mssql', getOpt, { encInfo, getDirect: () => ({ host: 'localhost', port: ctPort, username: 'username', password: 'password', database: 'worm' }) })
-defineUrlCredRealSuites('mssql', getOpt, { getAdmin: () => ({ host: 'localhost', port: ctPort, username: 'sa', password: saPassword }) })
+defineTdsEncryptRealSuites('mssql', getOpt, { encInfo, getDirect: () => ({ host: ctHost, port: ctPort, username: 'username', password: 'password', database: 'worm' }) })
+defineUrlCredRealSuites('mssql', getOpt, { getAdmin: () => ({ host: ctHost, port: ctPort, username: 'sa', password: saPassword }) })
