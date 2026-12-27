@@ -123,6 +123,36 @@ describe('dist (installed layout)', function() {
         assert.throws(() => wo({ url: 'sqlite://:', db: 'worm', cl: 'users\uD800', fdModels }), (err) => msgOf(err) === 'invalid opt.cl: string contains lone surrogate')
     })
 
+    it('位元組值(R39之12.): 呼叫後立即將所給之Buffer清零, 或訂閱函數將事件之Buffer清零, 皆不影響存入之內容與呼叫端之值', async function() {
+        //lodash之cloneDeep於打包後以buffer.slice()複製Buffer而與原值共用記憶體, 直接使用src時則不共用, 故須以dist驗證
+        fs.writeFileSync(`${fdModels}/bins.js`, 'module.exports = (s, D) => s.define(\'bins\', { id: { type: D.STRING, primaryKey: true }, blo: D.BLOB, num: D.INTEGER }, { tableName: \'bins\' })\n', 'utf8')
+        let w = wo({ url: 'sqlite://:', db: 'worm', cl: 'bins', fdModels, storage: `${fd}/bin.sqlite` })
+        assert.strictEqual(await w.createStorage(), 'created')
+        let mk = () => Buffer.from('01020304', 'hex')
+        let hexOf = async (id) => (await w.selectByPk(id)).blo.toString('hex')
+
+        for (let name of ['insert', 'insertBulk', 'save']) {
+            let b = mk()
+            let pm = w[name]([{ id: `${name}1`, blo: b }, { id: `${name}2`, blo: b }])
+            b.fill(0)
+            await pm
+            assert.deepStrictEqual([await hexOf(`${name}1`), await hexOf(`${name}2`)], ['01020304', '01020304'], name)
+        }
+
+        let n = 0
+        let zero = (mode, data) => {
+            n++
+            data[0].blo.fill(0)
+        }
+        w.on('error', zero)
+        w.on('change', zero)
+        let b = mk()
+        let rs = await w.save([{ id: 'x1', blo: b, num: Buffer.from('1') }, { id: 'x2', blo: b }, { id: 'x3', blo: b }])
+        assert.deepStrictEqual(rs.map((v) => v.ok), [0, 1, 1])
+        assert.strictEqual(n, 4) //該筆失敗1次, 新增2次, 全部完成1次
+        assert.deepStrictEqual([await hexOf('x2'), await hexOf('x3'), b.toString('hex')], ['01020304', '01020304', '01020304'])
+    })
+
     it('json型model(對照): createStorage、insert、select皆成功且不發error事件', async function() {
         //rulebook R10: 兩種modelType經main皆須可用; json型不經requireModel, 修正前即可用
         let w = wo({ url: 'sqlite://:', db: 'worm', cl: 'users', fdModels, modelType: 'json', storage: `${fd}/json.sqlite` })

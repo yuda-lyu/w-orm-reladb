@@ -2,7 +2,7 @@
 
 本檔記當前已開發功能之最新狀態(各功能做到哪裡、對應之規則帳本條目與測試檔、已知缺口與待辦、最近一次驗證或發布之版本),只記現況、不寫過程(過程見 `sgud/exp/experience.md`)。藍圖(規則)見 `sgud/rule/rulebook.md` 之索引與其分冊。
 
-- 套件版本:`package.json` 1.1.104;R37、R38、R39(2026-12-26)之行為改動屬晚於 1.1.104 之版本(發布由使用者負責)。依賴 `wsemi` `^1.9.127`、`w-auto-sequelize` `^1.0.128`、`tedious` `^20.6.0`(要求 Node >= 22)、`sqlite3` `^6.0.1`、`json5` `^2.2.3`、devDependency `w-package-tools` `^1.1.42`。本套件不直接 `import dayjs`(dist 內嵌之 dayjs 由 wsemi 帶入)。
+- 套件版本:`package.json` 1.1.105;R39 之 8.–12.(2026-12-27)之行為改動屬晚於 1.1.105 之版本(發布由使用者負責)。依賴 `wsemi` `^1.9.127`、`w-auto-sequelize` `^1.0.128`、`tedious` `^20.6.0`(要求 Node >= 22)、`sqlite3` `^6.0.1`、`json5` `^2.2.3`、devDependency `w-package-tools` `^1.1.42`。本套件不直接 `import dayjs`(dist 內嵌之 dayjs 由 wsemi 帶入)。
 - 本檔於 2026-10-28(reladb-run01)首次建立;更早之功能現況請以 `sgud/rule/rulebook.md` 之 R1–R16 與〈破壞性變更紀錄〉為準。
 
 ## 功能現況
@@ -27,7 +27,9 @@
 | **`insert` 只略過主鍵已存在者,其他約束之衝突整批 reject;多筆 `insert`、`insertBulk` 全有全無並於 mssql 死結時重做;逐筆 `err` 帶資料庫所給之原因;寫入後之關閉失敗不改寫結果;`change` 傳複本;`save` 只寫自有欄位;埠號、`modelType`、`autoInsert` 之無效值(第 1534、1499、1518、1346 項,or1534,2026-12-24)** | R32–R35;R7、R25、R29、R30 之修訂 | `api-constraint`(經 `api-sqlite`、`api-mssql`)、`unit-insert-tx`、`unit-diaglog`、`unit-gen-guard`、`unit-modelfile`、`api-pkown` S5 | 完成(見〈or1534〉段;晚於 1.1.103) |
 | **`opt.url` 之帳密以百分比編碼書寫,建構時解碼;`@` 之個數不合、方言之後另有 `://`、無法解碼、含 NUL 者拒收;加密 sqlite 於設定密鑰失敗時只關閉所建之實例,先前以 `init()` 取得者與同時進行之其他呼叫不受影響(or1534,2026-12-24)** | R36(R17 之修訂) | `unit-urlcred`、`unit-urlerr`、`api-urlcred-real`(經 `api-mssql`) | 完成(晚於 1.1.103);加密 sqlite 只以未加密之驅動代替驗所送出之敘述 |
 | **一批之列(同一物件多次出現各自補值、`[{}]` 為一列、空批仍檢核選項)、值為 `undefined` 之欄視為未給、`save` 以存入後之內容判定相同(統一規格 2026-12-26 增訂)** | R37、R38 | `api-rowinput`(經 `api-sqlite`、`api-mssql`)、`unit-samestored`、`unit-readable`(寫入入口之站點全集) | 完成(2026-12-26;晚於 1.1.104);已知限制見 R38 |
-| **`BLOB` 欄之位元組值換為 `Buffer`(含 mssql 之長度 0)、會存入之 `Blob` 拒絕;`error` 事件文字一律取自原值再遮罩** | R39、R7 | `api-rowinput` R39-1、R39-2(經 `api-sqlite`、`api-mssql`)、`unit-insert-tx`、`api-constraint` | 完成(2026-12-26;晚於 1.1.104);mssql 之 `BLOB` 欄給 `null` 仍由伺服器拒絕(回饋 #40) |
+| **`BLOB` 欄之位元組值換為 `Buffer`(含 mssql 之長度 0)、會存入之 `Blob` 拒絕;`error` 事件文字一律取自原值再遮罩** | R39、R7 | `api-rowinput` R39-1、R39-2(經 `api-sqlite`、`api-mssql`)、`unit-insert-tx`、`api-constraint` | 完成(2026-12-26;晚於 1.1.104) |
+| **所給之資料與寫入途中之事件皆為獨立之複本,含 `Buffer` 等之內容(經打包後之 dist 亦然)** | R39 之 12. | `api-rowinput` R39-7、`api-dist`、`unit-cvbytes`、`unit-diaglog`(站點全集) | 完成(2026-12-27;晚於 1.1.105) |
+| **mssql 之 `BLOB` 欄可給 `null`,`insertBulk` 之字串與陣列同 `insert`;文字、數值、日期、布林欄會存入位元組值者明確失敗** | R39 之 8.–11. | `api-rowinput` R39-3 至 R39-6(經 `api-sqlite`、`api-mssql`)、`unit-cvbytes` | 完成(2026-12-27;晚於 1.1.105);於產生寫入語句時判定,有效輸入之 setter 與 hook 次數同 1.1.105;已知限制見 R39 |
 
 ### or1534:`insert` 之約束衝突、整批寫入、關閉失敗(2026-12-24;R32–R35;`src/WOrmReladb.mjs`、`src/genModelsByTabs.mjs`、`src/importModels.mjs`)
 
@@ -63,6 +65,13 @@
 
 ## 最近一次驗證
 
+- 2026-12-27 主控複驗:`src` 改動全數讀過;`STRING.BINARY` 之數字陣列於四種寫入皆存為位元組,照收;sqlite 隨機操作 400 步與參考模型 0 處不符;外審程式除裁定不改者外不再重現.
+- 2026-12-27 修正輪(rb1671b;R39 之 3.、4.、8.–12.;Node 26.15.1、sequelize 6.37.8、tedious 20.6.0、sqlite3 6.0.1、wsemi 1.9.127;SQL Server 2022 容器):`npm test` 全套 12170 passing/0 failing/1280 pending(`npm test --silent -- --no-parallel`),於 `src`、`test` 定稿之後執行.本次改到之測試檔另以未發布之 wsemi 1.9.128 執行:`api-sqlite`、`api-mssql` 之 R25、R35 至 R39 各組 1692 passing,`unit-cvbytes`、`unit-diaglog`、`api-diaglog-wire` 94 passing,`api-dist` 5 passing,皆 0 failing.
+- 修前紅(改前 `src` 搭現行測試):sqlite 共用套組與 `unit-cvbytes` 32 案、mssql 共用套組 20 案、`api-dist` 1 案.逐格依規格判定:sqlite 3,264 格、mssql 2,720 格,0 格不符;有效輸入之 setter 與各 hook 之次數於 120 組與 1.1.105 相同(mssql 之 2,720 格於 cloneRow 最後一次改寫之前所得,該改寫只及於事件所帶之列與同一物件重複出現之列).mssql 之二進位欄單列與批次比對 84 格,6 格不同(R39 已知限制;1.1.105 為 25 格).
+- 變異檢查:首輪 516 項殺 474,存活 42 項中 29 項補案後轉為被殺,13 項等價;`cloneRow` 改寫後另跑 17 項全殺.
+- 2026-12-27(rb1671;R39 之 8.–11.;Node 26.15.1、sequelize 6.37.8、tedious 20.6.0、sqlite3 6.0.1、wsemi 1.9.127;SQL Server 2022 容器):`npm test` 全套 12111 passing/0 failing/1280 pending(`npm test --silent -- --no-parallel`),於 `src`、`test` 定稿之後執行.本次改到之測試檔另以未發布之 wsemi 1.9.128 執行:R37 至 R39 各組(sqlite 與 mssql)、`unit-cvbytes`、`unit-diaglog` 530 passing,`api-diaglog-wire` 等三檔 80 passing,皆 0 failing.
+- R39 之 8.–11. 之修前紅(改前 `src` 搭現行測試):R39 各組 212 案中 77 紅(sqlite 34、mssql 43).逐格依規格判定(欄型 × 32 種值 × 四種寫入路徑):sqlite 3,072 格、mssql 2,560 格,0 格不符.新舊對拍:有效輸入於 sqlite 0 處不同,於 mssql 只有規格所要求之 25 格不同.
+- 變異檢查(改動行全數 307 個):首輪殺 293;存活 14 個中 8 個補案或以 mssql 重跑後轉被殺,6 個為等價.
 - 2026-12-26(R39、R7;Node 26.15.1、sequelize 6.37.8、tedious 20.6.0、sqlite3 6.0.1、wsemi 1.9.127;SQL Server 2022 容器):`npm test` 全套 11997 passing/0 failing/1280 pending(`npm test --silent -- --no-parallel`),於本檔所列各項全部定稿之後執行.本次改到之測試檔另以未發布之 wsemi 1.9.128 執行:`unit-insert-tx`、`unit-diaglog`、`unit-samestored`、`api-sqlite` 全檔 4278 passing/638 pending,`api-mssql` 之 R32 至 R39 各組 397 passing,皆 0 failing.
 - R39 之修前紅(改前 `src` 搭現行測試):sqlite 64 案中 55 紅,mssql 58 案中 54 紅;逐點改回 30 項(sqlite 27、mssql 3)全數轉紅.新舊對拍:sqlite 4920 組、mssql 4248 組,位元組值與 `Blob` 以外 0 處不同.
 - 2026-12-26(R37、R38;Node 26.15.1、sequelize 6.37.8、tedious 20.6.0、sqlite3 6.0.1;SQL Server 2022 容器):38 個測試檔逐檔依序執行,11875 passing、1280 pending(不適用之格)、0 failing;以現裝之 wsemi 1.9.127 與未發布之 1.9.128 各一次,結果相同.

@@ -244,3 +244,19 @@
 | 整批之 `error` 事件文字:拋出之值取不到文字(已撤銷之 Proxy) | `***` → `unknown error`,同逐筆 `err`(R7) |
 
 不變:各函數回傳之形狀、存入之內容(上列各項除外)、沒有資料而選項皆合格者之空結果、同批同主鍵之處置、`save` 給定之欄整個取代現值、`autoInsert` 只有 `false` 不新增。
+
+## 破壞性變更紀錄(2026-12-27;適用於 1.1.105 之後之版本;R39)
+
+| 站點與輸入 | 改前 → 改後 |
+|---|---|
+| `insert`、`insertBulk`、`save`:文字、數值、日期、布林欄之 `Buffer` | 靜默存成他值(mssql 之 `NVARCHAR` 以 UTF-16 解讀,`UNIQUEIDENTIFIER` 成為他識別碼;sqlite 之文字欄為型別不合之 BLOB 值,`FLOAT` 欄為文字 `NaN`) → `insert`、`insertBulk` 整批 reject 且不寫入任何一筆,`save` 該筆 `ok:0`(R39) |
+| 同上三函數:同上各欄之型別陣列、`DataView`、`ArrayBuffer`、`SharedArrayBuffer` | 多以他種訊息拒絕;`DATE` 欄存成由元素換算之日期,sqlite 之 `UUIDV4` 欄存成 `[object Object]`;sqlite 之 `UUID`、`UUIDV4`、`ENUM`、`TIME`、`BOOLEAN` 欄與以字串所寫型別之欄收到 `DataView` 時,驅動使整個行程中止 → 同上(R39) |
+| 同上三函數:model 內以字串所寫型別之二進位欄(`VARBINARY(50)`、`IMAGE`、`BLOB` 等)與 `STRING.BINARY`、`CHAR.BINARY` 欄之型別陣列、`DataView`、`ArrayBuffer`、`SharedArrayBuffer` | 被拒、存成其文字,或於 sqlite 使行程中止 → 存入所指之位元組,同 `BLOB` 欄(R39) |
+| mssql 之 `insert`、`save`:`BLOB` 欄之 `null` | 由伺服器拒絕,無法以 `save` 清除該欄 → 存為 `NULL`,`save` 之 `nModified` 為 1,現值已是 `NULL` 者為 0(R39) |
+| mssql 之 `insertBulk`:`BLOB` 欄之字串、數字陣列,`STRING.BINARY` 欄之字串 | 由伺服器拒絕 → 存入與 `insert` 相同之位元組(R39) |
+| mssql 之 `insertBulk`:`BLOB` 欄之數字、布林、物件 | 數字與布林存成整數之位元組(`5` 為 `0x00000005`),物件被拒 → 存入其文字之位元組,同 `insert`(`5` 為 `0x35`)(R39 之 8.) |
+| `insert`、`insertBulk`、`save`:`STRING.BINARY` 欄之數字陣列 | `insert`、`save` 以 `string violation` 拒絕,`insertBulk` 於 sqlite、mssql 存成他值或被拒 → 每個數字存為一個位元組(R39 之 8.) |
+| 同上三函數:`BOOLEAN` 欄之單一位元組 `Buffer`,內容非 0、1 | sqlite 存成該數字,mssql 存成 `true` → 失敗,同其他位元組值(R39 之 10.) |
+| 以打包後之 dist 使用:呼叫後立即改動所給之 `Buffer`,或於 `save` 之 `error`、`change` 事件內改動 | 存入改動後之內容(事件者影響同批其後之各筆) → 存入所給之內容(R39 之 12.) |
+
+不變:非位元組值之存入內容、`BLOB` 欄之位元組值、`Blob` 之訊息、各函數回傳之形狀、事件之名稱與次數。

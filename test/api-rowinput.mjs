@@ -17,8 +17,13 @@ import { mkRevoked } from './tools/hostile.mjs'
 //  R38-2 save之內容相同以存入後之內容判定: 同值再存nModified為0且不執行更新; 讀回已失真而無從判定者照常寫入
 //  R38-3 save給定之欄整個取代現值, 不合併內層
 //  R38-4 autoInsert僅嚴格false不新增
-//  R39-1 BLOB欄收到型別陣列、DataView、ArrayBuffer、SharedArrayBuffer者存入其所指之位元組(含byteOffset不為0與長度0), 同值再存為內容相同; 非BLOB欄照原行為, JSON欄內層依JSON序列化
+//  R39-1 BLOB欄(含model內以字串寫為BLOB、VARBINARY等者)收到型別陣列、DataView、ArrayBuffer、SharedArrayBuffer者存入其所指之位元組(含byteOffset不為0與長度0), 同值再存為內容相同; JSON欄內層依JSON序列化
 //  R39-2 Blob(含File)不可寫入資料庫之欄: insert與insertBulk整批reject, save該筆ok為0; 經setter轉為他值、VIRTUAL欄與非model之鍵不在此限
+//  R39-3 BLOB欄給null者存為NULL(含由setter、hook所設者); insertBulk所給之字串、陣列與insert存入相同之位元組
+//  R39-4 文字、數值、日期、布林欄(含model內以字串寫為NCHAR、MONEY等者)實際存入之值為位元組值者: insert與insertBulk整批reject而不寫入任何一筆, save該筆ok為0; 經setter、hook轉為他值、VIRTUAL欄與非model之鍵不在此限
+//  R39-5 判定不改變有效輸入之處置: setter與hook之執行次數與不判定時相同; 未給之欄之預設值只於新增時判定; 由hook轉交選項而寫入他model者不判定, 寫入同一model者判定
+//  R39-6 insertBulk之訊息所指為輸入之索引與欄名: 由hook開啟驗證者、同批主鍵重複者、hook改變列之次序或主鍵者皆然
+//  R39-7 呼叫後改動所給之位元組值, 或訂閱函數改動寫入途中之事件(save、del之逐筆事件)之數據, 皆不影響存入之內容、其後之事件與呼叫端之物件
 //各案以不重複之主鍵寫入, 不清表
 
 
@@ -85,6 +90,30 @@ let getModels = (isSqlite) => ({
         'uui: { type: DataTypes.UUID, allowNull: true }',
         ...(isSqlite ? ['jso: { type: DataTypes.JSON, allowNull: true, field: \'c_jso\' }'] : []),
     ]),
+    //rityp未含之型別; rvb起之型別以字串所寫, 由資料表產生之model對sequelize無對應之型別即為此
+    riadd: genModel('riadd', [
+        'enu: { type: DataTypes.ENUM(\'a\', \'b\'), allowNull: true }',
+        'uv4: { type: DataTypes.UUIDV4, allowNull: true }',
+        'sma: { type: DataTypes.SMALLINT, allowNull: true }',
+        'dou: { type: DataTypes.DOUBLE, allowNull: true }',
+        'sbi: { type: DataTypes.STRING(50, true), allowNull: true }',
+        'rvb: { type: \'VARBINARY(50)\', allowNull: true }',
+        `rbl: { type: '${isSqlite ? 'BLOB' : 'VARBINARY(MAX)'}', allowNull: true }`,
+        'nch: { type: \'NCHAR(10)\', allowNull: true }',
+        'mny: { type: \'MONEY\', allowNull: true }',
+        'sdt: { type: \'SMALLDATETIME\', allowNull: true }',
+        ...(isSqlite ? ['cit: { type: DataTypes.CITEXT, allowNull: true }'] : []),
+    ]),
+    //rinot: str將Buffer轉為文字, blo原樣設入, 皆記錄次數; note之預設值由測試指定
+    rinot: genModel('rinot', [
+        'str: { type: DataTypes.STRING, allowNull: true, set(v) { globalThis.__rowinputSets.push([\'str\', v]); this.setDataValue(\'str\', Buffer.isBuffer(v) ? v.toString() : v) } }',
+        'blo: { type: DataTypes.BLOB, allowNull: true, set(v) { globalThis.__rowinputSets.push([\'blo\', v]); this.setDataValue(\'blo\', v) } }',
+        'num: { type: DataTypes.INTEGER, allowNull: true }',
+        'boo: { type: DataTypes.BOOLEAN, allowNull: true }',
+        'pbl: { type: DataTypes.BLOB, allowNull: true }',
+        'note: { type: DataTypes.STRING, allowNull: true, defaultValue: () => globalThis.__rowinputNote }',
+    ]),
+    riint: genModel('riint', [NAME]).replace('id: { type: DataTypes.STRING', 'id: { type: DataTypes.INTEGER'),
     rierr: 'module.exports = function() {\n    throw new Error(\'model rierr threw\')\n}\n',
 })
 
@@ -211,8 +240,20 @@ export function defineRowInputSuites(label, getOpt) {
         let rowOf = (cl, id) => ws[cl].md.findOne({ where: { id }, raw: true })
         let errs = () => evs.filter((v) => v.ev === 'error').map((v) => v.err)
 
+        //withHook, 於model或sequelize實例登記hook後執行fn, 結束後移除
+        let withHook = async (target, name, hook, fn) => {
+            target.addHook(name, 'rowinput', hook)
+            try {
+                return await fn()
+            }
+            finally {
+                target.removeHook(name, 'rowinput')
+            }
+        }
+
         before(async function() {
             globalThis.__rowinputSets = []
+            globalThis.__rowinputNote = null
             fs.mkdirSync(fd, { recursive: true })
             let models = getModels(isSqlite)
             for (let cl of Object.keys(models)) {
@@ -226,6 +267,11 @@ export function defineRowInputSuites(label, getOpt) {
             await open('rits')
             await open('rityp')
             await open('ribin')
+            await open('rinot')
+            await open('riint')
+            await open('riadd', isSqlite
+                ? 'CREATE TABLE riadd (id TEXT NOT NULL PRIMARY KEY, enu TEXT, uv4 TEXT, sma SMALLINT, dou DOUBLE, sbi VARBINARY(50), rvb VARBINARY(50), rbl BLOB, nch NCHAR(10), mny MONEY, sdt SMALLDATETIME, cit TEXT)'
+                : 'CREATE TABLE riadd (id NVARCHAR(255) NOT NULL PRIMARY KEY, enu VARCHAR(255), uv4 UNIQUEIDENTIFIER, sma SMALLINT, dou FLOAT, sbi VARBINARY(50), rvb VARBINARY(50), rbl VARBINARY(MAX), nch NCHAR(10), mny MONEY, sdt SMALLDATETIME)')
         })
 
         after(async function() {
@@ -233,6 +279,7 @@ export function defineRowInputSuites(label, getOpt) {
                 await cs.instance.close()
             }
             delete globalThis.__rowinputSets
+            delete globalThis.__rowinputNote
             fs.rmSync(fd, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
         })
 
@@ -835,10 +882,24 @@ export function defineRowInputSuites(label, getOpt) {
                 })
             }
 
-            //mssql之BLOB欄以insert、save給null者由伺服器拒絕(參數型別不符), 不在本規則範圍
-            it('字串與數字陣列之處置不變; 其長度0者存為空內容', async function() {
+            for (let col of ['sbi', 'rvb', 'rbl']) {
+                it(`riadd.${col}, 二進位欄(STRING.BINARY, 或型別於model內以字串所寫): 各種位元組值皆存入所指之位元組, 同值再存為內容相同`, async function() {
+                    let { w, cs } = ws.riadd
+                    for (let [what, mkValue, bytes] of BYTES) {
+                        for (let name of ['insert', 'insertBulk', 'save']) {
+                            let id = newId()
+                            await w[name]([{ id, [col]: mkValue() }], cs)
+                            assert.equal(hex((await rowOf('riadd', id))[col]), Buffer.from(bytes).toString('hex'), `${name} ${what}`)
+                            assert.equal((await w.save({ id, [col]: mkValue() }, cs))[0].nModified, 0, `${name} ${what}`)
+                        }
+                    }
+                    assert.deepEqual(errs(), [])
+                })
+            }
+
+            it('字串、數字陣列、null之處置不變; 其長度0者存為空內容', async function() {
                 let { w, cs } = ws.ribin
-                for (let [v, exp] of [['abc', '616263'], [[1, 2, 255], '0102ff'], ['', ''], [[], ''], ...(isSqlite ? [[null, null]] : [])]) {
+                for (let [v, exp] of [['abc', '616263'], [[1, 2, 255], '0102ff'], ['', ''], [[], ''], [null, null]]) {
                     for (let name of ['insert', 'save']) {
                         let id = newId()
                         await w[name]({ id, blo: v }, cs)
@@ -867,13 +928,6 @@ export function defineRowInputSuites(label, getOpt) {
                         assert.equal((await w.save({ id, ...cols }, cs))[0].nModified, 0, name)
                     }
                 }
-            })
-
-            it('非BLOB欄照原行為: 字串欄之新增由sequelize拒絕, 未寫入', async function() {
-                let { w, cs } = ws.ribin
-                let id = newId()
-                assert.deepEqual(await settle(w.insert({ id, str: new Uint8Array([1]) }, cs)), { err: 'string violation: str cannot be an array or an object' })
-                assert.equal(await rowOf('ribin', id), null)
             })
 
             if (isSqlite) {
@@ -914,6 +968,733 @@ export function defineRowInputSuites(label, getOpt) {
                     let r = await rowOf('ribin', row.id)
                     assert.deepEqual([r.str, hex(r.blo)], ['a', '0102'], name)
                 }
+            })
+
+        })
+
+
+        describe('BLOB欄之null, 與insertBulk所給之字串、陣列(R39-3)', function() {
+
+            let hexOf = async (cl, id, col) => {
+                let v = (await rowOf(cl, id))[col]
+                return v === null ? null : v.toString('hex')
+            }
+
+            //[model, 欄]: blo之資料庫欄名與屬性名不同; sbl有setter而原樣設入; sbi為STRING.BINARY; rvb、rbl之型別為model內之字串
+            for (let [cl, col] of [['ribin', 'blo'], ['ribin', 'sbl'], ['riadd', 'sbi'], ['riadd', 'rvb'], ['riadd', 'rbl']]) {
+
+                it(`${cl}.${col}給null: 四種寫入皆存為NULL, 由有值改為null者nModified為1, 現值已是NULL者為0`, async function() {
+                    let { w, cs } = ws[cl]
+                    for (let name of ['insert', 'insertBulk', 'save']) {
+                        let id = newId()
+                        let r = await w[name]([{ id, [col]: null }, { id: `${id}b`, [col]: Buffer.from([1, 2]) }], cs)
+                        assert.deepEqual(name === 'save' ? r.map((v) => [v.ok, v.nInserted]) : [r.ok, r.nInserted], name === 'save' ? [[1, 1], [1, 1]] : [1, 2], name)
+                        assert.deepEqual([await hexOf(cl, id, col), await hexOf(cl, `${id}b`, col)], [null, '0102'], name)
+                    }
+                    let id = newId()
+                    await w.insert({ id, [col]: Buffer.from([1, 2]) }, cs)
+                    for (let nModified of [1, 0]) {
+                        assert.deepEqual(await w.save({ id, [col]: null }, cs), [{ n: 1, nInserted: 0, nModified, ok: 1 }])
+                        assert.equal(await hexOf(cl, id, col), null)
+                    }
+                    assert.deepEqual(errs(), [])
+                })
+
+            }
+
+            it('給null: 用option.transaction者, 與未給option.instance而自行連線者, 亦同', async function() {
+                let { w, cs } = ws.ribin
+                let ids = [newId(), newId(), newId()]
+                let t = await w.genTransaction()
+                try {
+                    await w.insert([{ id: ids[0], blo: null }, { id: `${ids[0]}b`, blo: Buffer.from([1]) }], { ...cs, transaction: t })
+                    await w.insertBulk([{ id: ids[1], blo: null }], { ...cs, transaction: t })
+                    await w.save([{ id: ids[2], blo: null }, { id: `${ids[0]}b`, blo: null }], { ...cs, transaction: t })
+                }
+                finally {
+                    await t.commit() //寫入失敗時亦結束交易, 否則該連線不歸還而使關閉時一直等待
+                }
+                let w2 = mk('ribin')
+                let id = newId()
+                await w2.insert({ id, blo: null })
+                await w2.save({ id: `${id}b`, blo: null })
+                await w2.insertBulk({ id: `${id}c`, blo: 'abc' })
+                for (let x of [...ids, `${ids[0]}b`, id, `${id}b`]) {
+                    assert.equal(await hexOf('ribin', x, 'blo'), null, x)
+                }
+                assert.equal(await hexOf('ribin', `${id}c`, 'blo'), '616263')
+                assert.deepEqual(errs(), [])
+            })
+
+            it('由hook設為null者亦存為NULL, 寫入後之hook讀得null; 由hook設為字串者於insertBulk存為其UTF-8位元組', async function() {
+                let { w, cs, md } = ws.ribin
+                let seen = []
+                let id = newId()
+                await w.insert({ id: `${id}u`, blo: Buffer.from([1]) }, cs)
+                await withHook(md, 'afterSave', (ins) => seen.push(ins.blo), () => withHook(md, 'beforeSave', (ins) => ins.set('blo', null), async () => {
+                    await w.insert({ id, blo: Buffer.from([1]) }, cs)
+                    await w.save({ id: `${id}s`, blo: Buffer.from([1]) }, cs)
+                }))
+                await withHook(md, 'beforeBulkUpdate', (options) => {
+                    options.attributes.blo = null
+                }, () => w.save({ id: `${id}u`, blo: Buffer.from([2]) }, cs))
+                await withHook(md, 'beforeBulkCreate', (rows) => rows.forEach((v) => v.set('blo', 'abc')), () => w.insertBulk({ id: `${id}k` }, cs))
+                assert.deepEqual(seen, [null, null])
+                for (let [k, exp] of [['', null], ['s', null], ['u', null], ['k', '616263']]) {
+                    assert.equal(await hexOf('ribin', `${id}${k}`, 'blo'), exp, k)
+                }
+            })
+
+            it('insertBulk之字串與陣列: 存入與insert相同之位元組, 呼叫端之列不變, 同批可有未給該欄與給null之列', async function() {
+                let { w, cs } = ws.ribin
+                let VALUES = [['abc', '616263'], ['中文', 'e4b8ade69687'], ['', ''], [[1, 2, 255], '0102ff'], [[], ''], [[300, -1, 1.5], '2cff01'], [['1', 'x'], '0100']]
+                for (let col of ['blo', 'sbl']) {
+                    let id = newId()
+                    let rows = VALUES.map(([v], i) => ({ id: `${id}-${i}`, [col]: v }))
+                    let old = cloneDeep(rows)
+                    await w.insertBulk([...rows, { id: `${id}-n`, [col]: null }, { id: `${id}-u` }], cs)
+                    assert.deepEqual(rows, old)
+                    for (let [i, [v, exp]] of VALUES.entries()) {
+                        await w.insert({ id: `${id}-${i}i`, [col]: v }, cs)
+                        assert.deepEqual([await hexOf('ribin', `${id}-${i}`, col), await hexOf('ribin', `${id}-${i}i`, col)], [exp, exp], `${col} ${JSON.stringify(v)}`)
+                    }
+                    assert.deepEqual([await hexOf('ribin', `${id}-n`, col), await hexOf('ribin', `${id}-u`, col)], [null, null])
+                }
+            })
+
+            it('STRING.BINARY欄之數字陣列: 四種寫入皆存入每個數字一個位元組, 同值再存為內容相同, 呼叫端之陣列不變', async function() {
+                let { w, cs } = ws.riadd
+                for (let [v, exp] of [[[1, 2, 255], '0102ff'], [[7], '07'], [[], ''], [[300, -1], '2cff']]) {
+                    let old = cloneDeep(v)
+                    for (let name of ['insert', 'insertBulk', 'save']) {
+                        let id = newId()
+                        await w[name]([{ id, sbi: v }], cs)
+                        assert.equal(await hexOf('riadd', id, 'sbi'), exp, `${name} ${JSON.stringify(v)}`)
+                        assert.equal((await w.save({ id, sbi: v }, cs))[0].nModified, 0, name)
+                        assert.equal((await w.save({ id, sbi: [9, 9] }, cs))[0].nModified, 1, name)
+                        assert.equal(await hexOf('riadd', id, 'sbi'), '0909', name)
+                    }
+                    assert.deepEqual(v, old)
+                }
+                assert.deepEqual(errs(), [])
+            })
+
+            if (!isSqlite) {
+                it('BLOB以外之二進位欄之字串與陣列: insertBulk與insert之結果相同, 存入相同之位元組或皆整批reject而不寫入', async function() {
+                    let { w, cs } = ws.riadd
+                    for (let [col, v, exp] of [
+                        ['sbi', 'abc', '616263'], ['sbi', '中文', 'e4b8ade69687'], ['sbi', '', ''], ['sbi', [1, 2, 255], '0102ff'], ['sbi', [], ''], ['sbi', 5, undefined], ['sbi', new Date(0), undefined], ['sbi', { a: 1 }, undefined],
+                        ...['rvb', 'rbl'].flatMap((k) => [[k, 'abc', undefined], [k, '', undefined], [k, [1, 2, 255], undefined], [k, [], undefined]]),
+                    ]) {
+                        for (let name of ['insert', 'insertBulk']) {
+                            let id = newId()
+                            let r = await settle(w[name]([{ id, [col]: v }], cs))
+                            assert.equal(r.err === undefined, exp !== undefined, `${name} ${col} ${JSON.stringify(v)}: ${r.err}`)
+                            assert.equal((await rowOf('riadd', id))?.[col]?.toString('hex'), exp, `${name} ${col} ${JSON.stringify(v)}`)
+                        }
+                    }
+                })
+            }
+
+        })
+
+
+        describe('文字、數值、日期、布林欄不可存入位元組值(R39-4)', function() {
+
+            let msgOf = (k, col) => `invalid data: bytes can not be stored at [data[${k}].${col}]`
+            let u8 = (s) => new Uint8Array(Buffer.from(s))
+
+            //VALUES, 各種位元組值; 內容取自可解讀為日期或數字之文字, 令其不因內容不合而被他處拒絕
+            let VALUES = {
+                'Buffer(日期文字)': () => Buffer.from('2024-01-02'),
+                'Buffer(數字文字)': () => Buffer.from('12'),
+                'Buffer(長度0)': () => Buffer.alloc(0),
+                'Buffer(單一位元組2)': () => Buffer.from([2]), //sequelize於布林欄將單一位元組換為數字
+                'Uint8Array [1,2,3]': () => new Uint8Array([1, 2, 3]),
+                'Float64Array': () => new Float64Array([1.5]),
+                'DataView': () => new DataView(u8('2024').buffer),
+                'ArrayBuffer': () => u8('2024').buffer,
+                'SharedArrayBuffer': () => new SharedArrayBuffer(2),
+            }
+
+            //COLS, [model, 欄]
+            let COLS = [
+                ...['str', 'chr', 'txt', 'int', 'big', 'flo', 'rea', 'dec', 'boo', 'dat', 'dao', 'tim', 'uui'].map((col) => ['rityp', col]),
+                ...['enu', 'uv4', 'sma', 'dou', 'nch', 'mny', 'sdt', ...(isSqlite ? ['cit'] : [])].map((col) => ['riadd', col]),
+            ]
+
+            for (let [cl, col] of COLS) {
+
+                it(`${cl}.${col}: insert、insertBulk整批reject而未寫入任何一筆, error事件恰一次; save該筆ok為0, 該列不變, 同批其他筆照常; 不回顯值, 呼叫端之值不變`, async function() {
+                    let { w, cs } = ws[cl]
+                    let b = newId()
+                    await w.insert({ id: b }, cs)
+                    let r0 = await rowOf(cl, b)
+                    for (let [what, mkValue] of Object.entries(VALUES)) {
+                        let v = mkValue()
+                        let n0 = await count(cl)
+                        for (let name of ['insert', 'insertBulk']) {
+                            evs = []
+                            assert.deepEqual(await settle(w[name]([{ id: newId() }, { id: newId(), [col]: v }], cs)), { err: msgOf(1, col) }, `${name} ${what}`)
+                            assert.deepEqual(evs, [{ ev: 'error', mode: name, err: msgOf(1, col) }], `${name} ${what}`)
+                        }
+                        assert.equal(await count(cl), n0, what)
+                        evs = []
+                        let rs = await w.save([{ id: newId() }, { id: b, [col]: v }, { id: newId(), [col]: v }, { id: newId() }], cs)
+                        let bad = (k) => ({ n: 1, nInserted: 0, nModified: 0, ok: 0, err: msgOf(k, col) })
+                        let good = { n: 1, nInserted: 1, nModified: 0, ok: 1 }
+                        assert.deepEqual(rs, [good, bad(1), bad(2), good], what)
+                        assert.deepEqual(errs(), [msgOf(1, col), msgOf(2, col)], what)
+                        assert.equal(await count(cl), n0 + 2, what)
+                        assert.deepEqual(v, mkValue(), what)
+                    }
+                    assert.deepEqual(await rowOf(cl, b), r0)
+                })
+
+            }
+
+            it('布林欄收到長度1而內容為0或1之Buffer: sequelize先換為布林(mysql之BIT(1)讀回即為此), 照常存入', async function() {
+                let { w, cs } = ws.rityp
+                for (let name of ['insert', 'insertBulk', 'save']) {
+                    let id = newId()
+                    await w[name]([{ id, boo: Buffer.from([1]) }, { id: `${id}b`, boo: Buffer.from([0]) }], cs)
+                    assert.deepEqual([Boolean((await rowOf('rityp', id)).boo), Boolean((await rowOf('rityp', `${id}b`)).boo)], [true, false], name)
+                }
+                assert.deepEqual(errs(), [])
+            })
+
+            it('不存入位元組值者不拒絕: setter轉為字串者、VIRTUAL欄、非model之鍵', async function() {
+                for (let name of ['insert', 'insertBulk', 'save']) {
+                    let id = newId()
+                    await ws.riset.w[name]([{ id, up: Buffer.from('ab') }], ws.riset.cs)
+                    assert.equal((await rowOf('riset', id)).up, 'AB', name)
+                    await ws.ribin.w[name]([{ id, vir: Buffer.from('ab'), zz: Buffer.from('ab'), str: 'a' }], ws.ribin.cs)
+                    assert.equal((await rowOf('ribin', id)).str, 'a', name)
+                }
+                let id = newId()
+                await ws.riset.w.insert({ id, up: 'x' }, ws.riset.cs)
+                assert.equal((await ws.riset.w.save({ id, up: Buffer.from('ab') }, ws.riset.cs))[0].nModified, 1)
+                assert.equal((await rowOf('riset', id)).up, 'AB')
+                assert.deepEqual(errs(), [])
+            })
+
+            it('setter設入位元組值者以實際存入之欄拒絕: 原樣設入者、setterMethods、由非位元組值取出而設他欄者', async function() {
+                let { w, cs } = ws.ribin
+                let b = newId()
+                await w.insert({ id: b, str: 'old' }, cs)
+                let r0 = await rowOf('ribin', b)
+                for (let [cols, col] of [
+                    [{ fnm: Buffer.from('ab') }, 'fnm'],
+                    [{ fnm: new Uint8Array([1]) }, 'fnm'],
+                    [{ siz: Buffer.from('ab') }, 'siz'],
+                    [{ vfi: { name: Buffer.from('ab') } }, 'str'],
+                    [{ vfi: { name: new Uint8Array([1]) } }, 'str'],
+                ]) {
+                    let n0 = await count('ribin')
+                    for (let name of ['insert', 'insertBulk']) {
+                        assert.deepEqual(await settle(w[name]([{ id: newId() }, { id: newId(), ...cols }], cs)), { err: msgOf(1, col) }, name)
+                    }
+                    let rs = await w.save([{ id: b, ...cols }, { id: newId(), ...cols }, { id: newId() }], cs)
+                    assert.deepEqual(rs.map((v) => [v.ok, v.err]), [[0, msgOf(0, col)], [0, msgOf(1, col)], [1, undefined]])
+                    assert.equal(await count('ribin'), n0 + 1)
+                }
+                assert.deepEqual(await rowOf('ribin', b), r0)
+            })
+
+            //HOOKS, 可改寫存入值之hook: [hook, 改寫一欄之作法, 執行該hook之寫入]
+            let setIns = (col, fn) => (ins) => ins.set(col, fn(ins.getDataValue(col)))
+            let HOOKS = [
+                ['beforeValidate', setIns, ['insert', 'save新增', 'save更新']],
+                ['afterValidate', setIns, ['insert', 'save新增', 'save更新']],
+                ['beforeCreate', setIns, ['insert', 'save新增']],
+                ['beforeSave', setIns, ['insert', 'save新增']],
+                ['beforeBulkCreate', (col, fn) => (rows) => rows.forEach(setIns(col, fn)), ['insertBulk']],
+                ['beforeBulkUpdate', (col, fn) => (options) => {
+                    options.attributes[col] = fn(options.attributes[col])
+                }, ['save更新']],
+            ]
+            let runWay = async (way, id, cols, cs) => {
+                let { w } = ws.ribin
+                if (way === 'save更新') {
+                    await w.insert({ id, num: 1 }, cs)
+                }
+                return settle(w[way.replace(/[^a-zA-Z]/g, '')]([{ id: `${id}x` }, { id, ...cols }], cs))
+            }
+
+            for (let [hook, mkHook, ways] of HOOKS) {
+
+                it(`${hook}將Buffer轉為字串者照常存入, 將字串改為位元組值者拒絕; ${ways.join('、')}`, async function() {
+                    let { cs, md } = ws.ribin
+                    for (let way of ways) {
+                        let id = newId()
+                        let r = await withHook(md, hook, mkHook('str', (v) => (v ? v.toString() : v)), () => runWay(way, id, { str: Buffer.from('ab') }, cs))
+                        assert.equal(r.err, undefined, way)
+                        assert.equal((await rowOf('ribin', id)).str, 'ab', way)
+                        for (let mkValue of [() => Buffer.from('ab'), () => new Uint8Array([1, 2])]) {
+                            let id2 = newId()
+                            let r2 = await withHook(md, hook, mkHook('str', (v) => (v ? mkValue() : v)), () => runWay(way, id2, { str: 'a' }, cs))
+                            assert.equal(way.startsWith('save') ? r2.v[1].err : r2.err, msgOf(1, 'str'), way)
+                            assert.equal((await rowOf('ribin', id2))?.str ?? null, null, way)
+                            assert.equal(await rowOf('ribin', `${id2}x`) === null, !way.startsWith('save'), way)
+                        }
+                    }
+                })
+
+            }
+
+            it('hook登記於sequelize實例者亦同; 有hook之model收到Buffer以外之位元組值者訊息相同; 日期欄不因有hook而放行', async function() {
+                let { cs, md } = ws.ribin
+                await withHook(md.sequelize, 'beforeCreate', setIns('str', (v) => (v ? v.toString() : v)), async () => {
+                    let id = newId()
+                    assert.equal((await runWay('insert', id, { str: Buffer.from('ab') }, cs)).err, undefined)
+                    assert.equal((await rowOf('ribin', id)).str, 'ab')
+                    for (let way of ['insert', 'save新增', 'save更新', 'insertBulk']) {
+                        for (let [col, v] of [['str', new Uint8Array([1, 2])], ['num', new Uint8Array([1, 2])], ['dat', new Uint8Array([1, 2, 3])], ['dao', new Uint8Array([1, 2, 3])]]) {
+                            let r = await runWay(way, newId(), { [col]: v }, cs)
+                            assert.equal(way.startsWith('save') ? r.v[1].err : r.err, msgOf(1, col), `${way} ${col}`)
+                        }
+                    }
+                })
+            })
+
+            it('hook改變insertBulk各列之次序者, 訊息所指仍為輸入之索引', async function() {
+                let { w, cs, md } = ws.ribin
+                let r = await withHook(md, 'beforeBulkCreate', (rows) => rows.reverse(), () => settle(w.insertBulk([{ id: newId(), num: Buffer.from('1') }, { id: newId() }, { id: newId() }], cs)))
+                assert.deepEqual(r, { err: msgOf(0, 'num') })
+            })
+
+            it('使用端之驗證規則不合格者以其自身之訊息交出', async function() {
+                let { cs, md } = ws.ribin
+                let bad = () => {
+                    throw new Error('name is bad')
+                }
+                await withHook(md, 'beforeValidate', bad, async () => {
+                    assert.deepEqual(await runWay('insert', newId(), { str: 'a' }, cs), { err: 'name is bad' })
+                })
+                assert.deepEqual(await runWay('insert', newId(), { str: { a: 1 } }, cs), { err: 'string violation: str cannot be an array or an object' })
+            })
+
+            it('用option.transaction者: 本次呼叫未寫入任何一筆, 交易仍可用', async function() {
+                let { w, cs } = ws.ribin
+                let [a, b, c] = [newId(), newId(), newId()]
+                let t = await w.genTransaction()
+                let rs = []
+                try {
+                    await w.insert({ id: a }, { ...cs, transaction: t })
+                    for (let name of ['insert', 'insertBulk']) {
+                        for (let cols of [{ str: Buffer.from('ab') }, { vfi: { name: Buffer.from('ab') } }]) {
+                            rs.push(await settle(w[name]([{ id: b }, { id: c, ...cols }], { ...cs, transaction: t })))
+                        }
+                    }
+                }
+                finally {
+                    await t.commit() //先結束交易再斷言, 令本案失敗時不鎖住其後各案
+                }
+                assert.deepEqual(rs, Array(4).fill({ err: msgOf(1, 'str') }))
+                assert.deepEqual([(await rowOf('ribin', a)) !== null, await rowOf('ribin', b), await rowOf('ribin', c)], [true, null, null])
+            })
+
+            it('布林欄之其他單一位元組: 於有setter、有hook之model亦拒絕而不存成數字', async function() {
+                let { w, cs, md } = ws.rinot
+                for (let hooks of [false, true]) {
+                    for (let name of ['insert', 'insertBulk', 'save']) {
+                        let run = () => settle(w[name]([{ id: newId(), boo: Buffer.from([2]) }], cs))
+                        let r = hooks ? await withHook(md, 'beforeCreate', () => {}, run) : await run()
+                        assert.equal(name === 'save' ? r.v[0].err : r.err, msgOf(0, 'boo'), name)
+                    }
+                }
+            })
+
+            it('使用端自行以model寫入者不受本規則限制', async function() {
+                let { md } = ws.ribin
+                let id = newId()
+                await md.create({ id, str: Buffer.from('ab') })
+                await md.bulkCreate([{ id: `${id}b`, str: Buffer.from('ab') }])
+                await md.update({ str: Buffer.from('cd') }, { where: { id } })
+                assert.ok((await rowOf('ribin', id)).str !== null && (await rowOf('ribin', `${id}b`)).str !== null)
+            })
+
+        })
+
+
+        describe('判定不改變有效輸入之處置(R39-5)', function() {
+
+            let msgOf = (k, col) => `invalid data: bytes can not be stored at [data[${k}].${col}]`
+
+            //runs, 各寫入方式: [函數, 是否先有該列, 是否先存同值, 比對內容與更新各建立一次實例之次數, 應執行之hook]
+            let RUNS = {
+                'insert': ['insert', null, 1, ['beforeCreate', 'beforeValidate']],
+                'insertBulk': ['insertBulk', null, 1, ['beforeBulkCreate']],
+                'save新增': ['save', null, 1, ['beforeCreate', 'beforeValidate']],
+                'save更新': ['save', { num: 9 }, 2, ['beforeBulkUpdate', 'beforeValidate']],
+                'save同值': ['save', 'same', 1, []],
+            }
+
+            //[說明, 各欄之值, 另執行setter之次數, 應存之內容]; 型別陣列須先取得經setter之值才得轉換, 故多一次
+            for (let [what, mkCols, nMore, exp] of [
+                ['有setter之文字欄給Buffer', () => ({ str: Buffer.from('ab') }), 0, { str: 'ab' }],
+                ['有setter之BLOB欄給Buffer', () => ({ blo: Buffer.from([1, 2]) }), 0, { blo: '0102' }],
+                ['他欄給Buffer', () => ({ str: 'x', pbl: Buffer.from([1, 2]) }), 0, { str: 'x', pbl: '0102' }],
+                ['布林欄給單一位元組1之Buffer', () => ({ str: 'x', boo: Buffer.from([1]) }), 0, { str: 'x', boo: true }],
+                ['沒有位元組值', () => ({ str: 'x' }), 0, { str: 'x' }],
+                ['有setter之BLOB欄給Uint8Array', () => ({ blo: new Uint8Array([1, 2]) }), 1, { blo: '0102' }],
+            ]) {
+
+                it(`${what}: setter與hook之執行次數同1.1.105`, async function() {
+                    let { w, cs, md } = ws.rinot
+                    for (let [way, [name, first, nSet, hooks]] of Object.entries(RUNS)) {
+                        let id = newId()
+                        if (first !== null) {
+                            await w.insert({ id, ...(first === 'same' ? mkCols() : first) }, cs)
+                        }
+                        let runs = []
+                        let ALL = ['beforeValidate', 'beforeCreate', 'beforeBulkCreate', 'beforeBulkUpdate']
+                        for (let withHooks of [false, true]) {
+                            let id2 = withHooks && first === null ? newId() : id
+                            if (withHooks) {
+                                ALL.forEach((h) => md.addHook(h, 'rowinputCount', () => {
+                                    runs.push(h)
+                                }))
+                                if (first !== null && first !== 'same') {
+                                    await md.sequelize.query(`UPDATE rinot SET str = NULL, blo = NULL, pbl = NULL, boo = NULL WHERE id = '${id}'`)
+                                }
+                            }
+                            globalThis.__rowinputSets = []
+                            try {
+                                await w[name]([{ id: id2, ...mkCols() }], cs)
+                            }
+                            finally {
+                                ALL.forEach((h) => md.removeHook(h, 'rowinputCount'))
+                            }
+                            let key = 'str' in mkCols() ? 'str' : 'blo'
+                            assert.deepEqual(globalThis.__rowinputSets.map((v) => v[0]), Array(nSet + nMore).fill(key), `${way} ${withHooks}`)
+                            let r = await rowOf('rinot', id2)
+                            assert.deepEqual({
+                                ...(r.str === null ? {} : { str: r.str }),
+                                ...(r.blo === null ? {} : { blo: r.blo.toString('hex') }),
+                                ...(r.pbl === null ? {} : { pbl: r.pbl.toString('hex') }),
+                                ...(r.boo === null ? {} : { boo: Boolean(r.boo) }),
+                            }, exp, way)
+                        }
+                        assert.deepEqual(runs.sort(), hooks, way)
+                    }
+                    assert.deepEqual(errs(), [])
+                })
+
+            }
+
+            it('未給之欄, 其預設值為位元組值者: save更新他欄照常寫入, 該欄保留現值; 新增時會存入該欄故拒絕', async function() {
+                let { w, cs } = ws.rinot
+                let id = newId()
+                await w.insert({ id, num: 1, note: 'keep' }, cs)
+                globalThis.__rowinputNote = Buffer.from('ab')
+                try {
+                    for (let [cols, exp] of [[{ num: 2 }, [2, null]], [{ pbl: new Uint8Array([1]) }, [2, '01']], [{ pbl: Buffer.from([2]) }, [2, '02']]]) {
+                        for (let nModified of [1, 0]) {
+                            assert.deepEqual(await w.save({ id, ...cols }, cs), [{ n: 1, nInserted: 0, nModified, ok: 1 }])
+                        }
+                        let r = await rowOf('rinot', id)
+                        assert.deepEqual([r.num, r.pbl === null ? null : r.pbl.toString('hex'), r.note], [...exp, 'keep'])
+                    }
+                    for (let name of ['insert', 'insertBulk', 'save']) {
+                        let id2 = newId()
+                        let r = await settle(w[name]([{ id: id2, num: 1 }], cs))
+                        assert.equal(name === 'save' ? r.v[0].err : r.err, msgOf(0, 'note'), name)
+                        assert.equal(await rowOf('rinot', id2), null)
+                    }
+                }
+                finally {
+                    globalThis.__rowinputNote = null
+                }
+            })
+
+            it('現值已為位元組值之文字欄(以前之版本所存), save給相同之位元組值者仍為該筆失敗', async function() {
+                let { w, cs, md } = ws.rirow
+                let id = newId()
+                await w.insert({ id, name: 'a', n: 12 }, cs)
+                if (isSqlite) {
+                    await md.sequelize.query(`UPDATE rirow SET name = X'6162' WHERE id = '${id}'`)
+                }
+                await withHook(md, 'beforeBulkUpdate', () => {}, async () => {
+                    for (let cols of [{ name: Buffer.from('ab') }, { n: Buffer.from('12') }]) {
+                        let col = Object.keys(cols)[0]
+                        assert.deepEqual(await w.save({ id, ...cols }, cs), [{ n: 1, nInserted: 0, nModified: 0, ok: 0, err: msgOf(0, col) }])
+                    }
+                })
+            })
+
+            it('hook將所得之選項轉交而寫入他model: 該寫入照sequelize原行為; 本次呼叫之資料仍判定', async function() {
+                let { w, cs, md } = ws.ribin
+                let other = md.sequelize.define('riother', { id: { type: md.rawAttributes.id.type, primaryKey: true }, name: md.rawAttributes.str.type }, { tableName: 'rirow', timestamps: false })
+                let ids = []
+                let row = () => {
+                    let id = newId()
+                    ids.push(id)
+                    return { id, name: Buffer.from('ab') }
+                }
+                let opt = (options) => ({ ...options, fields: undefined })
+                await withHook(md, 'beforeCreate', (ins, options) => other.create(row(), opt(options)), async () => {
+                    await w.insert({ id: newId(), str: 'a' }, cs)
+                    await w.save({ id: newId(), str: 'a' }, cs)
+                    assert.deepEqual(await settle(w.insert({ id: newId(), str: Buffer.from('a') }, cs)), { err: msgOf(0, 'str') }, '對照')
+                })
+                await withHook(md, 'beforeBulkCreate', (rows, options) => other.bulkCreate([row()], opt(options)), () => w.insertBulk([{ id: newId(), str: 'a' }], cs))
+                let id = newId()
+                await w.insert({ id, str: 'a' }, cs)
+                await other.create({ id })
+                await withHook(md, 'beforeBulkUpdate', (options) => other.update({ name: Buffer.from('ab') }, { ...opt(options), where: { id } }), () => w.save({ id, str: 'b' }, cs))
+                assert.equal((await rowOf('ribin', id)).str, 'b')
+                for (let x of [ids[0], ids[1], ids[3], id]) {
+                    assert.notEqual((await other.findOne({ where: { id: x }, raw: true }))?.name ?? null, null, x)
+                }
+                assert.deepEqual(errs(), [msgOf(0, 'str')])
+            })
+
+            it('hook寫入他model而該model之驗證以位元組值拒絕者, 照其原錯誤交出; 寫入同一model者依本規則判定', async function() {
+                let { w, cs, md } = ws.ribin
+                let other = md.sequelize.define('riother2', { id: { type: md.rawAttributes.id.type, primaryKey: true }, str: md.rawAttributes.str.type }, { tableName: 'rirow', timestamps: false })
+                await withHook(md, 'beforeCreate', (ins, options) => other.create({ id: newId(), str: new Uint8Array([1]) }, { ...options, fields: undefined }), async () => {
+                    assert.deepEqual(await settle(w.insert({ id: newId(), str: 'a' }, cs)), { err: 'string violation: str cannot be an array or an object' })
+                })
+                for (let v of [Buffer.from('ab'), new Uint8Array([1])]) {
+                    await withHook(md, 'beforeCreate', (ins, options) => md.create({ id: newId(), str: v }, { ...options, fields: undefined, hooks: false }), async () => {
+                        assert.deepEqual(await settle(w.insert([{ id: newId() }], cs)), { err: msgOf(0, 'str') })
+                    })
+                }
+            })
+
+        })
+
+
+        describe('insertBulk之訊息所指之列與欄(R39-6)', function() {
+
+            let msgOf = (k, col) => `invalid data: bytes can not be stored at [data[${k}].${col}]`
+            let bulk = (hook, rows) => {
+                let { w, cs, md } = ws.ribin
+                return withHook(md, 'beforeBulkCreate', hook, async () => {
+                    let n0 = await count('ribin')
+                    let r = await settle(w.insertBulk(rows, cs))
+                    assert.equal(await count('ribin'), n0)
+                    return r.err
+                })
+            }
+            let toValidate = (rows, options) => {
+                options.validate = true
+            }
+
+            //setId, 改變實例之主鍵; sequelize之set對已有值之主鍵不作用而無訊息, 須用setDataValue
+            let setId = (row, id) => {
+                row.setDataValue('id', id)
+                assert.equal(row.get('id'), id)
+            }
+
+            it('由beforeBulkCreate開啟驗證: 各列之驗證錯誤併為一個聚合錯誤者, 取索引最小之列', async function() {
+                let u = () => new Uint8Array([1])
+                assert.equal(await bulk(toValidate, [{ id: newId() }, { id: newId(), str: u() }]), msgOf(1, 'str'))
+                assert.equal(await bulk(toValidate, [{ id: newId(), str: { a: 1 } }, { id: newId(), str: 'a', fnm: u() }, { id: newId(), str: u() }]), msgOf(1, 'fnm'))
+                assert.equal(await bulk((rows, options) => {
+                    toValidate(rows, options)
+                    rows.reverse()
+                }, [{ id: newId() }, { id: newId(), str: u() }, { id: newId(), fnm: u() }]), msgOf(1, 'str'))
+                let id = newId()
+                assert.equal(await bulk(toValidate, [{ id }, { id, str: u() }]), msgOf(1, 'str'), '同批主鍵重複')
+                assert.equal(await bulk((rows, options) => {
+                    toValidate(rows, options)
+                    rows[1].set('str', u())
+                }, [{ id: newId() }, { id: newId() }]), msgOf(1, 'str'), 'hook所設之值')
+                assert.equal(await bulk((rows, options) => {
+                    toValidate(rows, options)
+                    setId(rows[1], newId())
+                    rows[1].set('str', u())
+                }, [{ id: newId() }, { id: newId() }]), msgOf(0, 'str'), 'hook所設之值且另改主鍵: 聚合錯誤不帶位置, 無從得知該列者以0表示')
+                assert.equal(await bulk((rows, options) => {
+                    options.individualHooks = true
+                }, [{ id: newId() }, { id: newId(), str: u() }]), msgOf(1, 'str'), '逐列寫入者')
+                assert.equal(await bulk((rows, options) => {
+                    options.individualHooks = true
+                }, [{ id: newId() }, { id: newId(), num: Buffer.from('1') }]), msgOf(1, 'num'), '逐列寫入者')
+            })
+
+            it('由beforeBulkCreate開啟驗證而沒有位元組值者: 錯誤與修前相同, 不換為本規則之訊息', async function() {
+                assert.ok(!(await bulk(toValidate, [{ id: newId(), str: { a: 1 } }])).includes('bytes can not be stored'))
+            })
+
+            it('同批主鍵重複者', async function() {
+                let id = newId()
+                assert.equal(await bulk(() => {}, [{ id, num: 1 }, { id, num: Buffer.from('1') }]), msgOf(1, 'num'))
+                assert.equal(await bulk((rows) => rows[2].set('num', Buffer.from('1')), [{ id }, { id: newId() }, { id }]), msgOf(2, 'num'), 'hook所設之值')
+                assert.equal(await bulk((rows) => rows.reverse(), [{ id, num: 1 }, { id, num: Buffer.from('1') }]), msgOf(1, 'num'), '另改變次序')
+            })
+
+            it('hook改變主鍵或次序者: 為所給之值者指該列; 為hook所設之值者先看同一位置, 主鍵不符才以主鍵查找, 查無者用該位置', async function() {
+                let ids = [newId(), newId(), newId()]
+                let rows = () => ids.map((id) => ({ id }))
+                let bad = () => Buffer.from('1')
+                let rowsWith = (k) => rows().map((v, i) => (i === k ? { ...v, num: bad() } : v))
+                assert.equal(await bulk((rs) => rs.forEach((r) => setId(r, `${r.id}x`)), rowsWith(1)), msgOf(1, 'num'), '全部改為新主鍵')
+                assert.equal(await bulk((rs) => setId(rs[1], ids[2]), rowsWith(1)), msgOf(1, 'num'), '改為他列之主鍵')
+                assert.equal(await bulk((rs) => {
+                    rs.reverse()
+                    rs[2].set('num', bad())
+                }, rows()), msgOf(0, 'num'), 'hook所設之值, 次序改變')
+                assert.equal(await bulk((rs) => {
+                    setId(rs[1], `${ids[1]}x`)
+                    rs[1].set('num', bad())
+                }, rows()), msgOf(1, 'num'), 'hook所設之值, 主鍵改為輸入所無者')
+            })
+
+        })
+
+
+        describe('呼叫後與事件途中之改動不影響存入之內容(R39-7)', function() {
+
+            let HEX = '01020304'
+            let mkBuf = () => Buffer.from(HEX, 'hex')
+            let hexOf = async (cl, id, col) => (await rowOf(cl, id))[col].toString('hex')
+
+            //withListener, 令listener為該事件唯一之訂閱函數(不給則無訂閱函數)後執行fn, 結束後復原
+            let withListener = async (w, ev, listener, fn) => {
+                let olds = w.listeners(ev)
+                w.removeAllListeners(ev)
+                if (listener) {
+                    w.on(ev, listener)
+                }
+                try {
+                    return await fn()
+                }
+                finally {
+                    w.removeAllListeners(ev)
+                    olds.forEach((f) => w.on(ev, f))
+                }
+            }
+
+            it('呼叫後立即將所給之Buffer、型別陣列、SharedArrayBuffer清零: 存入呼叫當下之內容', async function() {
+                let { w, cs } = ws.ribin
+                let sab = new SharedArrayBuffer(4)
+                for (let mkValue of [mkBuf, () => new Uint8Array(mkBuf()), () => new BigInt64Array(new Uint8Array([1, 2, 3, 4, 0, 0, 0, 0]).buffer), () => {
+                    new Uint8Array(sab).set(mkBuf())
+                    return sab
+                }]) {
+                    for (let name of ['insert', 'insertBulk', 'save']) {
+                        let [id, v] = [newId(), mkValue()]
+                        let pm = w[name]([{ id, blo: v }], cs)
+                        new Uint8Array(v.buffer ?? v, v.byteOffset ?? 0, v.byteLength).fill(0)
+                        await pm
+                        assert.equal((await hexOf('ribin', id, 'blo')).slice(0, 8), HEX, `${name} ${Object.prototype.toString.call(v)}`)
+                    }
+                }
+            })
+
+            //Tag, cloneDeep不複製而原樣交回之列: 函數內所用者即呼叫端之物件
+            class Tag {
+
+                constructor(cols) {
+                    Object.assign(this, cols)
+                }
+
+                get [Symbol.toStringTag]() {
+                    return 'Tag'
+                }
+
+            }
+
+            for (let [what, mkRow] of [['一般物件', (cols) => cols], ['cloneDeep不複製之列', (cols) => new Tag(cols)]]) {
+
+                it(`${what}: save之逐筆error事件、insert事件之訂閱函數改動所得之數據, 不影響同批其後各筆、最後之change事件與呼叫端之物件`, async function() {
+                    let { w, cs } = ws.ribin
+                    for (let bad of [{ str: Buffer.from('a') }, { dat: Buffer.from('a') }]) { //前者於寫入時判定, 後者於寫入前判定
+                        let b = mkBuf()
+                        let ids = [newId(), newId(), newId()]
+                        let rows = [mkRow({ id: ids[0], blo: b, ...bad }), mkRow({ id: ids[1], blo: b }), mkRow({ id: ids[2], blo: b })]
+                        let got = []
+                        let last = null
+                        let spoil = (mode, data, x) => {
+                            got.push([mode, data.map((v) => [v.id, v.blo.toString('hex')]), ...(data.length === 1 ? [x] : [])])
+                            if (data.length === 1) {
+                                data[0].blo.fill(0)
+                                data[0].num = 7
+                                data[0].id = 'x'
+                            }
+                            else {
+                                last = data
+                            }
+                        }
+                        let r = await withListener(w, 'error', spoil, () => withListener(w, 'change', spoil, () => w.save(rows, cs)))
+                        assert.deepEqual(r.map((v) => [v.ok, v.nInserted]), [[0, 0], [1, 1], [1, 1]])
+                        let msg = `invalid data: bytes can not be stored at [data[0].${Object.keys(bad)[0]}]`
+                        let ins = { n: 1, nInserted: 1, nModified: 0, ok: 1 }
+                        assert.equal(r[0].err, msg)
+                        assert.deepEqual(got, [['save', [[ids[0], HEX]], msg], ['insert', [[ids[1], HEX]], ins], ['insert', [[ids[2], HEX]], ins], ['save', ids.map((id) => [id, HEX])]])
+                        assert.deepEqual(last.map((v) => v.num), [undefined, undefined, undefined])
+                        assert.deepEqual([await hexOf('ribin', ids[1], 'blo'), await hexOf('ribin', ids[2], 'blo')], [HEX, HEX])
+                        assert.deepEqual([b.toString('hex'), rows.map((v) => v.id)], [HEX, ids])
+                    }
+                })
+
+            }
+
+            it('訂閱函數所得之數據為複本而內容相同: 含巢狀值; 複製時拋錯者該事件之數據為null, 結果與其他事件不變', async function() {
+                let { w, cs } = ws.ribin
+                let isBad = false
+                let row = new Tag({ id: newId(), dat: Buffer.from('a') })
+                Object.defineProperty(row, 'zz', {
+                    get() {
+                        if (isBad) {
+                            throw new Error('zz threw')
+                        }
+                        return 1
+                    },
+                    enumerable: true,
+                })
+                let got = []
+                let r = await withListener(w, 'error', (mode, data) => {
+                    got.push(data)
+                    isBad = true
+                }, () => w.save([{ id: 'a', dat: Buffer.from('a'), zz: { a: [1, { b: 2 }] } }, row], cs))
+                assert.deepEqual(r.map((v) => v.ok), [0, 0])
+                assert.deepEqual(got, [[{ id: 'a', dat: Buffer.from('a'), zz: { a: [1, { b: 2 }] } }], null])
+            })
+
+            it('沒有訂閱函數時不複製: 該列之存取器較有訂閱函數時少讀取一次', async function() {
+                let { w, cs } = ws.ribin
+                let ns = []
+                for (let listener of [() => {}, null]) {
+                    let n = 0
+                    let row = new Tag({ id: newId(), num: 1 })
+                    Object.defineProperty(row, 'zz', {
+                        get() {
+                            return ++n
+                        },
+                        enumerable: true,
+                    })
+                    let r = await withListener(w, 'change', listener, () => w.save([row], cs))
+                    assert.deepEqual(r.map((v) => v.nInserted), [1])
+                    ns.push(n)
+                }
+                assert.equal(ns[0] - ns[1], 1)
+            })
+
+            it('del之逐筆error事件之訂閱函數改動所得之數據, 不影響最後之change事件', async function() {
+                let { w, cs, md } = ws.riint
+                let id = ++nId
+                let mkRows = () => [{ id: 'a\ud800', o: { b: mkBuf() } }, { id: '', o: { b: mkBuf() } }, { id: '012', o: { b: mkBuf() } }, { id, o: { b: mkBuf() } }]
+                let got = []
+                let last = null
+                let r = await withListener(w, 'error', (mode, data, err) => {
+                    got.push([mode, data.map((v) => [v.id, v.o.b.toString('hex')]), err])
+                    data[0].o.b.fill(0)
+                    data[0].id = id
+                    data[0].x = 1
+                }, () => withListener(w, 'change', (mode, data) => {
+                    last = data
+                }, () => withHook(md, 'beforeBulkDestroy', () => {
+                    throw new Error('destroy threw')
+                }, () => w.del(mkRows(), cs))))
+                assert.deepEqual(r.map((v) => v.ok), [0, 0, 0, 0])
+                assert.equal(r[3].err, 'destroy threw')
+                assert.deepEqual(got, mkRows().map((v, i) => ['del', [[v.id, HEX]], r[i].err]))
+                assert.equal(new Set(r.map((v) => v.err)).size, 4, '各筆原因相異')
+                assert.deepEqual(last, mkRows())
             })
 
         })

@@ -60,14 +60,14 @@
 | R36 | `opt.url` 之帳密以百分比編碼書寫 | `rulebook_conn.md` |
 | R37 | 一批之列、`[{}]`、沒有資料時之選項檢核、同批同主鍵 | `rulebook_write.md` |
 | R38 | 值為 `undefined` 之欄、`save` 之內容相同與欄之取代 | `rulebook_write.md` |
-| R39 | `BLOB` 欄之位元組值、`Blob` 不可存入 | `rulebook_write.md` |
+| R39 | `BLOB` 欄之位元組值與 `null`,文字、數值、日期、布林欄不可存入位元組值,`Blob` 不可存入,數據與事件之位元組為獨立之複本 | `rulebook_write.md` |
 
 ## 已知限制(文件化)
 
 - **`save` 之同值再存仍回 `nModified: 1` 者(R38)**:讀回已失真或 model 看不出之改寫,無從判定而照常寫入,內容不變;範圍見 R38〈已知限制〉。
 - **`insertBulk` 各列欄位不一(R38)**:全批為單一語句,同批他列給了某欄者,未給之列存為 `NULL` 而非資料表之預設值(sqlite、mssql 實測;sequelize 之行為)。
-- **mssql 之 `BLOB` 欄(既有,未改)**:`insert`、`save` 給 `null` 而現值不是 `NULL` 者,以及 `insertBulk` 給字串或數字陣列者,由伺服器拒絕(參數型別不符或語法錯誤),不寫入。`insertBulk` 給 `null`、未給該欄、`insert` 與 `save` 給字串或數字陣列者正常。
-- **字串類欄給 `Buffer`(既有,未改)**:sequelize 不拒絕,sqlite 存為二進位內容,mssql 以 UTF-16 解讀而存成他字(R39 只處置 `BLOB` 欄)。
+- **以前存入文字等欄之位元組值(R39)**:不回頭處理;sqlite 讀回為 `Buffer`,mssql 讀回為他字,須由使用端自來源重寫。
+- **model 內以字串所寫而名稱認不出之型別(R39;如 `BIT`、`XML`)**:不檢核位元組值,照 sequelize 與驅動原行為。
 - **帶自訂 `Symbol.toStringTag` 之列(既有,未改)**:`cloneDeep` 不複製此類物件,補上之主鍵會寫回呼叫端之物件;同一物件第二次起出現者另行複製(R37)。
 - **提交已生效而回覆遺失(R33)**:連線恰於提交時中斷者,`insert`、`insertBulk` 為 reject 而各列已寫,無從分辨。自帶主鍵者以 `insert` 重試不會重複;自動產生主鍵者須先查再決定。
 - **`insert` 不包交易之兩種方言(R33)**:`postgres` 與加密之 sqlite 中途失敗時,其前各筆留下。

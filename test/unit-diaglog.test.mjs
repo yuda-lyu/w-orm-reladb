@@ -125,19 +125,23 @@ describe('原始碼盤點(R17、R-DIAG-01)', function() {
 
     it('逐筆err之外來值於建立時經getRowErr(save之saveOne、del; 內經getErrMsg以diag.mask遮罩, 只有固定詞彙unknown error不遮), error事件之文字同一出處, 本套件之固定詞彙(bads[k]、invalid data…、can not save…)原樣', function() {
         let s = fs.readFileSync('./src/WOrmReladb.mjs', 'utf8')
-        assert.strictEqual(s.split('err: getRowErr(err),').length - 1, 2)
+        assert.strictEqual(s.split('err: getRowErr(').length - 1, 2)
         //對外之錯誤文字只有一條路: getErrMsg組出, error事件只由emitError發出; getErrorMessage另兩處為getRowErr之判斷與isBatchLevelError之比對, 皆不對外
         let code = src('WOrmReladb.mjs').join('\n')
         assert.strictEqual(code.split('return own ? msg : diag.mask(msg)').length - 1, 1, 'getErrMsg之外來值出口須經diag.mask')
         assert.strictEqual((code.match(/\bgetErrorMessage\(/g) || []).length, 3)
         assert.deepStrictEqual(code.match(/\bgetErrMsg\(.*$/gm).sort(), [
-            'getErrMsg(err)', //getRowErr
+            'getErrMsg(err, isOwnErr(err))', //getRowErr: 只有固定詞彙不再遮罩(位元組值不可存入者, R39)
             'getErrMsg(err))', //outErr: 交出遮罩後之副本時, 記下原值之文字供emitError使用
             'getErrMsg(err, isstr(err) || isOwnErr(err)))', //emitError: 只有已處置之文字與固定詞彙不再遮罩
             'getErrMsg(err, own = false) {',
             'getErrMsg(err.parent)', //getRowErr
         ].sort())
         assert.strictEqual(code.split('.emit(\'error\'').length - 1, 1, 'error事件只由emitError發出')
+
+        //寫入途中所發之逐筆事件, 數據皆由evRow取獨立之複本(R39之12.); 寫入結束後所發者之數據為data
+        let evs = [...code.matchAll(/emit(Error|Change)\('(\w+)', (\w+)/g)].map((v) => `${v[1]} ${v[2]} ${v[3]}`)
+        assert.deepStrictEqual(evs.filter((v) => !/ (data|null)$/.test(v)).sort(), ['Change insert evRow', ...Array(4).fill('Error del evRow'), ...Array(2).fill('Error save evRow')])
         assert.strictEqual(code.split('outTexts.get(err) || getErrMsg(').length - 1, 1, 'error事件之文字先取outErr所記者')
         assert.strictEqual(s.split('err: getErrMsg(').length - 1, 0, '逐筆err須經getRowErr')
         let errs = s.match(/^\s*err: .*$/gm).map((v) => v.trim())
@@ -148,7 +152,7 @@ describe('原始碼盤點(R17、R-DIAG-01)', function() {
             'err: `invalid data[${k}].${opt.pk}`,',
             'err: bads[k],',
             'err: bads[k],',
-            'err: getRowErr(err),',
+            'err: getRowErr(cvBytesErr(md, err, () => k)),', //saveOne; 位元組值不可存入者換為固定詞彙, 其他錯誤原樣(R39)
             'err: getRowErr(err),',
         ].sort())
         /* eslint-enable no-template-curly-in-string */
@@ -183,9 +187,12 @@ describe('原始碼盤點(R17、R-DIAG-01)', function() {
             'throw diag.err(err)',
             'throw diag.err(err)',
         ].sort())
-        //throw new Error只留建構期之同步檢查(opt之孤立代理碼元、throwUrlErr、sqlite之opt.storage之NUL與:memory:〔R20, 第213項〕共4處, 加opt容器與成員不可讀之3處〔readOpt之2、pickOpt之1, 第557項, R23; 第1204項V11由chkOptReadable併為pickOpt〕), 其餘本套件錯誤以ownErr登記; 其他throw為重拋(err、si.err)或diag.err
+        //throw new Error只留建構期之同步檢查(opt之孤立代理碼元、throwUrlErr、sqlite之opt.storage之NUL與:memory:〔R20, 第213項〕共4處, 加opt容器與成員不可讀之3處〔readOpt之2、pickOpt之1, 第557項, R23; 第1204項V11由chkOptReadable併為pickOpt〕), 其餘本套件錯誤以ownErr登記; 其他throw為重拋(err、si.err)或diag.err;
+        //cvBytesErr為insert、insertBulk之寫入處各1: 位元組值不可存入者為ownErr, 其他錯誤原樣重拋(R39)
         assert.deepStrictEqual(thr.filter((v) => v === 'new Error(').length, 7)
-        assert.ok(thr.every((v) => ['new Error(', 'ownErr(', 'diag.err(', 'err', 'si.err'].indexOf(v) >= 0), thr.join('|'))
+        assert.deepStrictEqual(thr.filter((v) => v === 'cvBytesErr(').length, 2)
+        assert.strictEqual(lines.filter((v) => /return r === undefined \? err : ownErr\(/.test(v)).length, 1)
+        assert.ok(thr.every((v) => ['new Error(', 'ownErr(', 'diag.err(', 'err', 'si.err', 'cvBytesErr('].indexOf(v) >= 0), thr.join('|'))
         let cv = src('cvFind.mjs')
         assert.strictEqual(cv.filter((v) => /throw new Error\(/.test(v)).length, 0, 'cvFind之錯誤須以ownErr登記')
         assert.strictEqual(cv.filter((v) => /throw ownErr\(/.test(v)).length, 3)

@@ -131,3 +131,29 @@
 - **`cloneDeep` 保留陣列內之共用參照**:`[r, r]` 複製後兩個元素仍為同一物件,於其上補主鍵即兩列同鍵。
 - **`isearr([{}])` 為 `false`**(wsemi 之「有效陣列」要求元素非空),拿它判定「有沒有資料」會把一列空物件當成沒有資料。
 - **連線網址用 `localhost` 而容器只綁 `127.0.0.1` 者**:Windows 之 `localhost` 先解析為 `::1`,每次連線先被拒一次才改走 IPv4;測試一律寫 `127.0.0.1`。
+
+## 2026-12-27(文字等欄之位元組值、mssql 之 `BLOB` 欄給 `null`;R39)
+
+- **mssql 之 `null` 參數沒有一種型別適用全部欄位**:驅動把 `null` 宣告為 `nvarchar`,`varbinary` 欄拒收;改宣告 `varbinary` 則換成文字欄、日期欄拒收。要依欄型處置,而 sequelize 之 `beforeQuery` 只看得到參數值,看不到欄型,故於產生語句時處置。
+- **sequelize 之 `queryGenerator` 為每個實例專有**,取代其函數不影響使用端另建之實例;選項帶 Symbol 鍵者,`Utils.cloneDeep` 與展開皆保留,可用以分辨本套件之寫入與 hook 自行寫入。`insertQuery`、`updateQuery`、`bulkInsertQuery` 被呼叫時,setter、驗證、全部 hook 皆已執行,所得即存入之值。
+- **所給之值與存入之值之間有三處會換掉位元組值**:`DATE`、`DATEONLY` 欄於建立實例時即 `new Date(值)`(`new Uint8Array([1, 2, 3])` 之文字 `1,2,3` 成為 2003 年 1 月 2 日),在 setter 與 hook 之前;`BOOLEAN` 欄把長度 1 之 `Buffer` 換為布林;`FLOAT` 類把 `Buffer` 寫成文字 `NaN`。只檢核存入之值會漏掉第一種,只檢核所給之值會誤拒 hook 轉為文字者。
+- **sqlite3 驅動收到 `DataView` 時於回呼內拋出 `Invalid argument`**,成為未捕捉例外而整個行程中止,`await` 接不到。逐格探測須每格先記錄再執行並可續跑,否則一格中止即失去全部結果。
+- **持有交易之測試案先結束交易再斷言**:斷言先失敗則交易未結束,sqlite 之鎖使其後各案逐一等到上限而失敗,改前紅之案數因此虛增(本次 28 案之外另有 19 案為連帶);mssql 則為該連線不歸還,收尾之關閉一直等到逾時。交易一律於 `finally` 結束。
+- **`string violation: <欄> cannot be an array or an object`** 是 sequelize 對文字欄之所有非字串物件之訊息,型別陣列、`DataView` 亦得此句,且 `bulkCreate` 不執行驗證而得驅動之另一句;要單一訊息須自行檢核。
+- **新舊對拍之差異不能只看「是否屬預期之類別」**:本次改動處之差異全落在預期之欄與值,仍有 17 格與規格不符(以字串所寫之二進位欄,`insert` 拒絕字串而 `insertBulk` 改後存入;要求為兩者相同)。以另寫之判定腳本逐格依規格句判定(拒絕者之訊息、未寫入、事件;存入者之位元組;兩函數互比)才看出。
+- **由資料表產生之 model 會以字串寫型別**(`"VARBINARY(50)"`、`"NCHAR(10)"`),以 `type.key` 分類者一律漏掉;型別全集之測試須含字串型別。
+
+## 2026-12-27 修正輪(判定改於產生語句時、事件之複本;R39)
+
+- **只比存入內容之對拍看不出「多執行一次」**:為判定而先 `md.build(值)` 者,有效輸入之存入內容、回傳、事件皆與改前相同,而 setter 執行兩次(setter 內計次、取號、寫紀錄者即受影響)。有效輸入之對拍須另計 setter 與各 hook 之次數。
+- **判定放在產生語句時**(`insertQuery`、`updateQuery`、`bulkInsertQuery`),所得即本次要寫出之欄與值:不必預先建立實例、不會以省略欄之預設值判定、不必猜 hook 之結果。代價為壞列之前各列已送出:多筆 `insert` 包於交易者整批回復,不包者(`postgres` 方言、加密 sqlite)可能已寫入。故由所給之值即可確定者仍於寫入前判定。
+- **`bulkCreate` 交給 `bulkInsertQuery` 之欄位表每次另建,各欄位之定義則為 model 內之同一物件**:要認「是不是這個 model」須比對欄位定義物件,比對欄位表本身一律不成立。
+- **`validate: true` 之 `bulkCreate` 以 `AggregateError` 拋出**,其 `errors` 為各列之 `BulkRecordError`(`errors`、`record`),驗證函數或 hook 所拋之原錯誤在其內層。
+- **打包後之 dist 內,lodash 之 `cloneDeep` 複製 `Buffer` 時與原值共用記憶體**:lodash 見到 `exports` 與 `module` 即改以 `buffer.slice()` 複製,而 `Buffer` 之 `slice` 不複製。直接使用 `src`(ESM)時沒有這兩個變數,故測 `src` 一律正常。呼叫端於呼叫後改動原 `Buffer`,經 dist 使用者存入的是改動後之內容。測法有二:以打包後之 dist 實跑(`api-dist`);於子行程先設 `globalThis.exports`、`globalThis.module` 再載入 lodash(`unit-cvbytes`),並斷言 `cloneDeep` 確已共用,證明條件成立。
+- **原給使用端原值之處改給複本,複本須保留原型,且不可以賦值設欄**:lodash 之 `cloneDeep` 以 `複本[欄] = 值` 設各欄,原型上有同名 setter 者會呼叫之,複本即少了該欄。本套件補主鍵用 `defineProperty`,正是為了避開它;事件改給 `cloneDeep` 之複本後,`save` 之 `change` 事件少了主鍵。
+- **改共用之輸出路徑者,交件前須跑全部測試檔**:上項由既有之 R25 一案擋下,而先前只跑 R37 至 R39 各組,全綠。
+- **判斷兩個 `Buffer` 是否獨立,須清零其一再看另一個**:小 `Buffer` 取自 Node 之共用配置池,`.buffer` 相同不代表共用同一段。
+- **長度 0 之 `SharedArrayBuffer` 呼叫 `slice` 會拋 `TypeError`**(V8);複製一律新建後以 `set` 填入。
+- **sequelize 之 `set(主鍵, 值)`(含 `row.id = 值`)於主鍵已有值時不作用,也沒有訊息**;hook 內要改主鍵須用 `setDataValue`。以 `set` 寫之「hook 改主鍵」案沒有改到主鍵而照樣全綠,由變異存活才發現;此類案須先斷言前提已成立。
+- **每次執行所用之資料庫檔名不可只含行程編號**:變異檢查一輪起數百個行程,編號會重複而撞到先前之檔,`before` 即失敗而被計為「殺」(本次 187 項中 7 項)。檔名另加時刻;判殺須看紅的是哪一案,`before all` 失敗者不算。
+- **變異檢查之測試指令一次須在數秒內**:sqlite 每次呼叫皆寫檔,全部 R37 至 R39 一次 44 秒;先以不連線之單元測試跑小檔、以最相關之數組跑主檔,存活者再以較大範圍重跑。

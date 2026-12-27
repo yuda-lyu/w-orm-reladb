@@ -92,7 +92,9 @@ import dropUnopenedConn from './dropUnopenedConn.mjs'
 import mergeOptLog from './mergeOptLog.mjs'
 import getPragmaKeySql from './getPragmaKeySql.mjs'
 import isSameStored from './isSameStored.mjs'
-import cvBytes from './cvBytes.mjs'
+import cloneData, { cloneRow } from './cloneData.mjs'
+import cvBytes, { isBytes, isNoBytesCol } from './cvBytes.mjs'
+import fixWriteSql, { WRITE, BytesErr } from './fixWriteSql.mjs'
 import { ownErr, isOwnErr } from './ownErr.mjs'
 import cvFind, { getColKind, getColScale, normPk, chkWf, isOwnPk, chkFindShape, genDateChecker } from './cvFind.mjs'
 
@@ -525,13 +527,66 @@ function WOrmReladb(opt = {}) {
         if (isErrOf(err, Sequelize.UniqueConstraintError) &amp;&amp; err.message === 'Validation error' &amp;&amp; getErrorMessage(err.parent) !== '') {
             return getErrMsg(err.parent)
         }
-        return getErrMsg(err)
+        return getErrMsg(err, isOwnErr(err))
+    }
+
+
+    /**
+     * 將寫入時所得之位元組值不可存入之錯誤換為本套件之固定詞彙(R39)，其他錯誤原樣回傳
+     * 註: 此類錯誤有二: 產生寫入語句時所拋之BytesErr；以及sequelize驗證字串類欄時對Buffer以外之位元組值所拋者，其所稱之型別(陣列或物件)不是所給者，故一併換掉
+     * 註: 驗證錯誤須屬本model，不含由hook寫入他model而拋出者；多列新增而由beforeBulkCreate開啟驗證者(options.validate)，sequelize將各列之驗證錯誤併為一個聚合錯誤，取索引最小之列
+     *
+     * @ignore
+     * @param {Object} md 輸入資料表model物件
+     * @param {*} err 輸入錯誤值
+     * @param {Function} getInd 輸入取得該列於輸入陣列之索引之函數，引數為{value,pk,ind}：該欄之值、該列待寫入之主鍵值、該列於語句內之位置(無從得知者為undefined)
+     * @returns {*} 回傳錯誤值
+     */
+    function cvBytesErr(md, err, getInd) {
+
+        //toItem, 取一個錯誤內之欄名、值、主鍵值與位置, 不屬此類錯誤者為undefined
+        let toItem = (err) => {
+            if (isErrOf(err, BytesErr)) {
+                return { col: err.col, value: err.value, pk: err.row[get(md, ['rawAttributes', opt.pk, 'field'])], ind: err.ind } //row之鍵為資料庫欄名
+            }
+            let e = isErrOf(err, Sequelize.ValidationError) &amp;&amp; isarr(err.errors)
+                ? err.errors.find((e) => isBytes(get(e, 'value')) &amp;&amp; isErrOf(get(e, 'instance'), md) &amp;&amp; isNoBytesCol(get(md, ['rawAttributes', e.path, 'type'])))
+                : undefined
+            return e &amp;&amp; { col: e.path, value: e.value, pk: e.instance.dataValues[opt.pk] }
+        }
+
+        let errs = isErrOf(err, Sequelize.AggregateError) ? map(err.errors, 'errors') : [err]
+        let [r] = errs.map(toItem)
+            .filter((it) => it !== undefined)
+            .map((it) => ({ col: it.col, ind: getInd(it) }))
+            .sort((a, b) => a.ind - b.ind)
+        return r === undefined ? err : ownErr(`invalid data: bytes can not be stored at [data[${r.ind}].${r.col}]`)
+    }
+
+
+    /**
+     * 取寫入途中所發事件(save、del之逐筆事件)之數據，為獨立之複本，含位元組值之內容
+     * 註: 事件發出時同批其後各筆尚未寫入，訂閱函數改動所得之數據(如將Buffer清零)不得影響存入之內容；全部寫入後所發者不須複製
+     * 註: 無訂閱者時不複製；複製時拋錯者(有狀態之存取器)給null，同不可讀之數據(R23)
+     *
+     * @ignore
+     * @param {String} ev 輸入事件名稱字串
+     * @param {Object} v 輸入該筆數據物件
+     * @returns {Array|null} 回傳只含該筆數據之陣列
+     */
+    function evRow(ev, v) {
+        try {
+            return ee.listenerCount(ev) > 0 ? [cloneRow(v)] : [v]
+        }
+        catch (err) {
+            return null
+        }
     }
 
 
     /**
      * 發出change事件，訂閱函數拋錯不得影響本次操作之結果，故另包try並自行吞掉
-     * 註: 結果以複本交給訂閱函數，訂閱函數改寫時不影響呼叫端所得之回傳值；無訂閱者時不複製
+     * 註: 結果以複本交給訂閱函數，訂閱函數改寫時不影響呼叫端所得之回傳值；無訂閱者時不複製；寫入途中所發者，data由呼叫處以evRow取複本
      *
      * @ignore
      * @param {String} mode 輸入操作別字串
@@ -720,7 +775,7 @@ function WOrmReladb(opt = {}) {
 
         for (let i = 1; ; i++) {
             try {
-                await md.create(v, setting)
+                await md.create(v, { ...setting, [WRITE]: md })
                 return true
             }
             catch (err) {
@@ -1290,9 +1345,10 @@ function WOrmReladb(opt = {}) {
 
 
     /**
-     * 將各筆數據之BLOB欄之位元組值換為Buffer, 並檢核有無會存入資料庫之Blob(R39, 見cvBytes.mjs)
-     * 註: 須於normPks之後、任何寫入之前對全部筆數一次完成; 先於chkDates, 令DATE欄之Blob亦依本規則處置
-     * 註: 給bads者(save)會存入Blob之筆記入bads為該筆失敗, 未給者整批拋出; 訊息只含筆數索引與欄名, 不回顯值
+     * 將各筆數據之二進位欄之位元組值換為Buffer, 並檢核有無會存入資料庫之Blob, 與由所給之值即可確定不可存入文字、數值、日期、布林欄之位元組值(R39, 見cvBytes.mjs);
+     * 其餘欄有setter或model有hook者, 於產生寫入語句時判定(見fixWriteSql.mjs)
+     * 註: 須於normPks之後、任何寫入之前對全部筆數一次完成; 先於chkDates, 令DATE欄之Blob與位元組值亦依本規則處置
+     * 註: 給bads者(save)有此類值之筆記入bads為該筆失敗, 未給者整批拋出; 訊息只含筆數索引與欄名, 不回顯值
      *
      * @ignore
      * @param {Object} md 輸入資料表model物件
@@ -1309,7 +1365,7 @@ function WOrmReladb(opt = {}) {
             if (r.col === null) {
                 return r.v
             }
-            let msg = `invalid data: a Blob can not be stored at [data[${k}].${r.col}]`
+            let msg = `invalid data: ${r.what} can not be stored at [data[${k}].${r.col}]`
             if (bads === null) {
                 throw ownErr(msg)
             }
@@ -1463,6 +1519,7 @@ function WOrmReladb(opt = {}) {
         try {
             sq = new Sequelize(opt.db, username, password, optSeq)
             sequelize = sq
+            fixWriteSql(sq, dialect)
             if (dialect === 'mssql') {
                 sq.addHook('beforeQuery', fixEmptyBinary)
             }
@@ -1946,7 +2003,8 @@ function WOrmReladb(opt = {}) {
      * 註: 陣列之每一元素為一列(R37)：同一物件於陣列內出現多次而未帶主鍵者各自補值；[{}]為一列沒有主鍵之資料，依opt.autoGenPk補值或整批reject，不視為沒有資料
      * 註: 沒有資料({}、[]等)者仍檢核選項(R37)：option之讀取、實例已關閉、交易已結束等之判定與有資料時相同，不合格者整批reject且error事件恰一次；皆合格者回傳空結果，不連線
      * 註: 值為undefined之欄視為未給(R38)：不寫入亦不呼叫該欄之setter，由資料表之預設值決定，沒有預設值者為NULL；null則存為NULL。JSON欄內層之undefined依JSON序列化：物件之鍵不存，陣列之元素存為null
-     * 註: BLOB欄可收位元組之各種形式(R39)：Buffer、型別陣列、DataView、ArrayBuffer、SharedArrayBuffer，存入其所指範圍之位元組，讀回為Buffer；該欄有setter者，setter收到所給之值。JSON欄內層之位元組值依JSON.stringify之結果存入
+     * 註: BLOB欄可收位元組之各種形式(R39)：Buffer、型別陣列、DataView、ArrayBuffer、SharedArrayBuffer，存入其所指範圍之位元組，讀回為Buffer；該欄有setter者，setter收到所給之值；給null者存為NULL，字串存其UTF-8位元組，數字陣列每個數字一個位元組。STRING.BINARY欄之位元組值與數字陣列同此；將字串換為UTF-8位元組者只有BLOB欄，其餘二進位欄(STRING.BINARY、CHAR.BINARY、以字串所寫之型別)請給Buffer。JSON欄內層之位元組值依JSON.stringify之結果存入
+     * 註: 文字、數值、日期、布林欄不可存入位元組值(R39)：整批reject且不寫入任何一筆，訊息為invalid data: bytes can not be stored at [data[索引].欄名]，須先自行轉為文字(如buf.toString('utf8')或buf.toString('base64'))；以setter與hook執行後實際存入之值判定(DATE、DATEONLY欄與無setter之BOOLEAN欄以所給之值；BOOLEAN欄只有內容為單一位元組0或1之Buffer存為布林)，VIRTUAL欄、非model之鍵、由setter或hook轉為文字者不在此限
      * 註: Blob(含File)之內容只能以非同步讀取，不可存入任何欄位(R39)：整批reject且不寫入任何一筆，訊息為invalid data: a Blob can not be stored at [data[索引].欄名]；VIRTUAL欄、非model之鍵、由setter轉為他值者不在此限
      *
      * @memberOf WOrmReladb
@@ -2057,7 +2115,7 @@ function WOrmReladb(opt = {}) {
             //normPks, 主鍵值依主鍵欄型別正規化後寫回, 型別不符者整批reject且不寫入任何一筆, 令insert對既有數據之認定與selectByPk一致
             normPks(md, data)
 
-            //procBytes, BLOB欄之位元組值換為Buffer; 有會存入資料庫之Blob者整批reject且不寫入任何一筆(R39)
+            //procBytes, BLOB欄之位元組值換為Buffer; 有會存入資料庫之Blob, 或文字等欄有位元組值者, 整批reject且不寫入任何一筆(R39)
             data = procBytes(md, data)
 
             //chkDates, DATE、DATEONLY欄之值須為年份在1–9999之有效時間, 範圍外或無效者整批reject且不寫入任何一筆(與條件側共用範圍判定, 見R12)
@@ -2076,8 +2134,11 @@ function WOrmReladb(opt = {}) {
             //註: 不採bulkCreate配合ignoreDuplicates, 因mssql未宣告該能力而選項會被靜默忽略仍撞唯一約束,
             //且bulkCreate無從回報實際插入筆數; 單筆INSERT本即由主鍵之唯一約束原子完成檢查與寫入
             let ins = (st) => {
-                return pmSeries(data, (v) => {
+                return pmSeries(data, (v, k) => {
                     return createOne(md, dropUndef(v), st)
+                        .catch((err) => {
+                            throw cvBytesErr(md, err, () => k)
+                        })
                 })
             }
 
@@ -2165,7 +2226,7 @@ function WOrmReladb(opt = {}) {
      * mssql因綁定參數數量上限會由驅動層自動拆為多語句送出，實測1000筆之批次於末筆撞主鍵時已有946筆落盤，
      * 故一律以交易包覆並於失敗時回滾；呼叫端已給transaction時改以巢狀交易(SAVEPOINT)包覆，
      * 令回滾範圍限於本次呼叫而不影響呼叫端交易內先前之寫入
-     * 註: 陣列之每一元素為一列、[{}]、沒有資料時之選項檢核、值為undefined之欄、BLOB欄之位元組值、Blob，皆同insert(R37–R39)；惟全批以單一語句寫入，同批另有他列給該欄者，未給之列存為NULL而非資料表之預設值
+     * 註: 陣列之每一元素為一列、[{}]、沒有資料時之選項檢核、值為undefined之欄、二進位欄之位元組值與null、字串、數字陣列、文字等欄之位元組值、Blob，皆同insert(R37–R39)；惟全批以單一語句寫入，同批另有他列給該欄者，未給之列存為NULL而非資料表之預設值
      *
      * @memberOf WOrmReladb
      * @param {Object|Array} data 輸入數據物件或陣列
@@ -2263,7 +2324,7 @@ function WOrmReladb(opt = {}) {
             //normPks, 主鍵值依主鍵欄型別正規化後寫回, 型別不符者整批reject且不寫入任何一筆
             normPks(md, data)
 
-            //procBytes, BLOB欄之位元組值換為Buffer; 有會存入資料庫之Blob者整批reject且不寫入任何一筆(R39)
+            //procBytes, BLOB欄之位元組值換為Buffer; 有會存入資料庫之Blob, 或文字等欄有位元組值者, 整批reject且不寫入任何一筆(R39)
             data = procBytes(md, data)
 
             //chkDates, DATE、DATEONLY欄之值須為年份在1–9999之有效時間, 範圍外或無效者整批reject且不寫入任何一筆(與條件側共用範圍判定, 見R12)
@@ -2283,7 +2344,20 @@ function WOrmReladb(opt = {}) {
 
             //ins, bulkCreate未加任何跳過選項, 故任一筆撞主鍵即整句失敗, 同批重複主鍵亦於此被偵測為衝突; 不得經createOne(會略過主鍵已存在者)
             let ins = (st) => {
-                return md.bulkCreate(map(data, dropUndef), st)
+                return md.bulkCreate(map(data, dropUndef), { ...st, [WRITE]: md })
+                    .catch((err) => {
+                        throw cvBytesErr(md, err, getInd)
+                    })
+            }
+
+            //getInd, 取不可存入之位元組值所屬列於data之索引; hook可改變列之次序與主鍵, 同批亦可有相同之主鍵
+            let getInd = ({ value, pk, ind = -1 }) => {
+                let isPk = (v) => get(v, opt.pk) === pk
+                let i = data.findIndex((v) => keys(v).some((k) => v[k] === value)) //為所給之值者即該列: 複製數據時各處之位元組值皆為獨立之複本
+                if (i === -1 &amp;&amp; !isPk(data[ind])) {
+                    i = data.findIndex(isPk)
+                }
+                return i === -1 ? Math.max(ind, 0) : i
             }
 
             //runInTx, 呼叫端未給交易時自開; 已給時以巢狀交易(SAVEPOINT)包覆令回滾範圍限於本次呼叫(R33)
@@ -2358,7 +2432,7 @@ function WOrmReladb(opt = {}) {
      * 註: 合併取淺層，與後端整欄取代之寫入行為一致，令nModified忠實反映資料庫端是否真的寫入
      * 註: 先直接比對；不同者再以更新時實際送出之值比對(isSameStored)，令寫法不同而存入後相同者(如日期、布林、JSON、自訂setter)亦判為相同
      * 註: 送出之值由model自身產生：build執行setter與型別轉換，其所改動之各欄(含setter所設之他欄)即更新時所寫者；model有setter者，所給之值不是存入之值，故不直接比對
-     * 註: 取得送出之值而拋錯者視為不同，照常更新，由該次更新回報錯誤
+     * 註: 取得送出之值而拋錯者，與不可存入位元組值之欄有位元組值者(R39)，皆視為不同，照常更新，由該次更新回報錯誤
      *
      * @ignore
      * @param {Object} md 輸入資料表model物件
@@ -2375,7 +2449,8 @@ function WOrmReladb(opt = {}) {
 
         //check, 直接比對
         let hasSetter = stms.length > 0 || some(attrs, (at) => isfun(get(at, 'set')))
-        if (!hasSetter &amp;&amp; keys(vt).every((k) => isEqual(vt[k], cur[k]))) {
+        let isBad = (x, k) => isBytes(x) &amp;&amp; isNoBytesCol(get(attrs, [k, 'type']))
+        if (!hasSetter &amp;&amp; keys(vt).every((k) => isEqual(vt[k], cur[k]) &amp;&amp; !isBad(vt[k], k))) {
             return true
         }
 
@@ -2391,7 +2466,7 @@ function WOrmReladb(opt = {}) {
                     return true
                 }
 
-                return isSameStored(x, cur[k], tp, dialect, (u) => qg.format(u, attrs[k], { context: 'UPDATE' }, (r) => r))
+                return !isBad(x, k) &amp;&amp; isSameStored(x, cur[k], tp, dialect, (u) => qg.format(u, attrs[k], { context: 'UPDATE' }, (r) => r))
             })
         }
         catch (err) {
@@ -2473,7 +2548,7 @@ function WOrmReladb(opt = {}) {
                     }
 
                     //update, 單一UPDATE語句由WHERE主鍵原子完成查找與更新
-                    let rr = await md.update(vOwn, settingUpd)
+                    let rr = await md.update(vOwn, { ...settingUpd, [WRITE]: md })
                     let nAff = get(rr, 0, 0)
 
                     if (nAff > 0) {
@@ -2531,7 +2606,7 @@ function WOrmReladb(opt = {}) {
                     nInserted: 0,
                     nModified: 0,
                     ok: 0,
-                    err: getRowErr(err),
+                    err: getRowErr(cvBytesErr(md, err, () => k)),
                 }
                 break
             }
@@ -2551,10 +2626,10 @@ function WOrmReladb(opt = {}) {
 
         //emit, 須於本筆結果定案後發出, 避免訂閱函數拋錯影響本筆結果
         if (inserted) {
-            emitChange('insert', [v], rest)
+            emitChange('insert', evRow('change', v), rest)
         }
         if (rest.ok === 0) {
-            emitError('save', [v], rest.err)
+            emitError('save', evRow('error', v), rest.err)
         }
 
         return rest
@@ -2572,7 +2647,7 @@ function WOrmReladb(opt = {}) {
      * 讀回之數字已失真而無從判定者(DECIMAL逾15位有效位數、sqlite之BIGINT逾安全整數等)照常寫入而nModified為1(R38)
      * 註: 所給之欄整個取代現值，JSON欄之物件與陣列不合併內層(R38)
      * 註: 值為undefined之欄視為未給(R38)：更新時保留現值且不算改動，新增時同insert
-     * 註: BLOB欄之位元組值同insert(R39)，以所指範圍之位元組判定內容相同；含Blob(含File)之筆為該筆失敗，ok為0並附err(訊息同insert)，不讀取資料庫、不寫入，同批其他筆照常
+     * 註: BLOB欄之位元組值同insert(R39)，以所指範圍之位元組判定內容相同；含Blob(含File)之筆，或文字、數值、日期、布林欄會存入位元組值之筆，為該筆失敗，ok為0並附err(訊息同insert)，不寫入，同批其他筆照常
      * 註: 同批同主鍵者依序套用，各欄以最後一筆所給者為準(R37)
      * 註: 所給之option.transaction或其外之任一層已提交或回復者整批reject，不寫入，不降為逐筆ok為0，error事件恰一次(R33)
      * 註: 本筆失敗不中斷整批，該筆以ok為0並附err回報；撞唯一約束者(sqlite另含CHECK、NOT NULL、觸發器)err為資料庫所給之訊息(model自訂unique.msg者為該文字)，取不到訊息者為unknown error
@@ -2688,7 +2763,7 @@ function WOrmReladb(opt = {}) {
             //normPks, 主鍵值依主鍵欄型別正規化後寫回, 型別不符者整批reject且不寫入任何一筆
             normPks(md, data, bads)
 
-            //procBytes, BLOB欄之位元組值換為Buffer; 有會存入資料庫之Blob者為該筆失敗, 記入bads(R39)
+            //procBytes, BLOB欄之位元組值換為Buffer; 有會存入資料庫之Blob, 或文字等欄有位元組值者, 為該筆失敗, 記入bads(R39)
             data = procBytes(md, data, bads)
 
             //chkDates, DATE、DATEONLY欄之值須為年份在1–9999之有效時間, 範圍外或無效者整批reject且不寫入任何一筆(含autoInsert為false而不會寫入者; 與條件側共用範圍判定, 見R12)
@@ -2697,9 +2772,9 @@ function WOrmReladb(opt = {}) {
             //pmSeries
             res = await pmSeries(data, async(v, k) => {
 
-                //check, 字串不合格與含Blob之筆為該筆失敗: 不讀取資料庫、不寫入, 同批其他筆照常
+                //check, 字串不合格、含Blob、文字等欄有位元組值之筆為該筆失敗: 不讀取資料庫、不寫入, 同批其他筆照常
                 if (bads[k] !== null) {
-                    emitError('save', [v], bads[k])
+                    emitError('save', evRow('error', v), bads[k])
                     return {
                         n: 1,
                         nInserted: 0,
@@ -2860,7 +2935,7 @@ function WOrmReladb(opt = {}) {
                         ok: 0,
                         err: bads[k],
                     }
-                    emitError('del', [v], rest.err)
+                    emitError('del', evRow('error', v), rest.err)
                     return rest
                 }
 
@@ -2880,7 +2955,7 @@ function WOrmReladb(opt = {}) {
                     }
 
                     //emit
-                    emitError('del', [v], rest.err)
+                    emitError('del', evRow('error', v), rest.err)
 
                     return rest
                 }
@@ -2898,7 +2973,7 @@ function WOrmReladb(opt = {}) {
                     }
 
                     //emit
-                    emitError('del', [v], rest.err)
+                    emitError('del', evRow('error', v), rest.err)
 
                     return rest
                 }
@@ -2945,7 +3020,7 @@ function WOrmReladb(opt = {}) {
                         }
 
                         //emit
-                        emitError('del', [v], rest.err)
+                        emitError('del', evRow('error', v), rest.err)
 
                     })
 
@@ -3296,10 +3371,10 @@ function WOrmReladb(opt = {}) {
     ee.genTransaction = genTransaction
 
 
-    //cloneRows, 複製數據(cloneDeep), 且同一物件於陣列內出現多次者, 其第二次起另行複製, 令各次出現各為一列(R37):
-    //cloneDeep保留陣列內之共用參照, 於其上補主鍵即數列得同一主鍵; 只另複製重複者, 其餘各列與修前相同
+    //cloneRows, 複製數據(cloneData, 含位元組值之內容), 且同一物件於陣列內出現多次者, 其第二次起另行複製, 令各次出現各為一列(R37):
+    //複製時保留陣列內之共用參照, 於其上補主鍵即數列得同一主鍵; 只另複製重複者, 其餘各列與修前相同
     let cloneRows = (data) => {
-        let d = cloneDeep(data)
+        let d = cloneData(data)
         if (!isarr(d)) {
             return d
         }
@@ -3310,8 +3385,7 @@ function WOrmReladb(opt = {}) {
                 continue
             }
             if (hs.has(v)) {
-                let c = cloneDeep([v])[0]
-                d[i] = c === v ? { ...v } : c //cloneDeep不複製者(如自訂標籤之物件)原樣交回, 改以自有欄位另建一列
+                d[i] = cloneRow(v)
             }
             hs.add(v)
         }
@@ -3394,7 +3468,7 @@ export default WOrmReladb
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Sun Dec 27 2026 01:30:06 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Sun Dec 27 2026 13:51:36 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>

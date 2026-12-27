@@ -500,6 +500,31 @@ describe('diaglog wire(R-DIAG接線)', function() {
             assert.strictEqual(g.err.message, '*** row', '對照: 外來錯誤仍經遮罩')
         })
 
+        it('密碼為stored: 位元組值不可存入文字欄(R39)之reject、逐筆err與error事件原樣, 由hook設入而於產生語句時才得知者亦同', async function() {
+            let w = wo(getOpt({ url: `sqlite://${SEC.username}:stored@:` }))
+            let si = await w.init()
+            let evs = []
+            w.on('error', (m, d, msg) => evs.push(msg))
+            let exp = 'invalid data: bytes can not be stored at [data[0].name]'
+            try {
+                let a = await settle(w.insert({ id: 'b1', name: Buffer.from('x') }, { instance: si }))
+                assert.strictEqual(a.err.message, exp)
+                let b = await settle(w.save({ id: 'b2', name: Buffer.from('x') }, { instance: si }))
+                assert.strictEqual(b.ok[0].err, exp)
+                si.mds.users.addHook('beforeCreate', (ins) => {
+                    ins.name = Buffer.from('x')
+                })
+                let c = await settle(w.insert({ id: 'b3', name: 'n' }, { instance: si }))
+                assert.strictEqual(c.err.message, exp)
+                let d = await settle(w.save({ id: 'b4', name: 'n' }, { instance: si }))
+                assert.strictEqual(d.ok[0].err, exp)
+            }
+            finally {
+                await si.close()
+            }
+            assert.deepStrictEqual(evs, [exp, exp, exp, exp])
+        })
+
         it('密碼為import: can not import model之reject與error事件原樣', async function() {
             let w = wo(getOpt({ url: `sqlite://${SEC.username}:import@:`, cl: 'nomodel' }))
             let evs = []
