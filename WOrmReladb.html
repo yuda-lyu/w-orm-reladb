@@ -76,7 +76,10 @@
     <dt class="tag-description">Description:</dt>
     <dd class="tag-description"><ul class="dummy"><li><p>操作關聯式資料庫</p>
 <p>注意: 各model內id欄位不是主鍵(primary key)時需要強制更改成為主鍵，否則sequelize無法匯入</p>
-<p>注意: opt.url、opt.db、opt.cl、opt.storage(儲存位址名稱與路徑)含孤立代理碼元(UTF-16代理對被拆開後只剩一半，String.prototype.isWellFormed()為false)者，
+<p>注意: 決定儲存位置之設定(R40): opt.url、opt.db、opt.cl、opt.storage、opt.fdModels給了而不是有內容之字串者(空字串、數字、包裝物件等)，不論資料庫種類是否用到該鍵，建構時同步拋出invalid opt.&lt;名&gt;: must be a non-empty string；
+opt.storage、opt.fdModels之任一段以點結尾者(如'./k.'、'a./b'；'.'與'..'除外)為invalid opt.&lt;名&gt;: must not end with a dot，因Windows去除該點而與另一名稱為同一處，'file:'開頭之opt.storage不在此列；opt.storage之最末段(檔名)以半形空白結尾者(如'./k '；'file:'開頭者除外)為invalid opt.storage: must not end with a space，理由同上，資料夾之名稱以空白結尾者照收；opt給了而不是物件者(字串、陣列、Map、函數等)為invalid opt: must be an object。
+不改用預設，否則資料會寫進沒有人指定之資料庫；undefined與null為未給，取預設。皆先於任何連線與檔案之建立，不回顯輸入值</p>
+<p>注意: opt.url、opt.db、opt.cl、opt.storage、opt.fdModels(儲存位址名稱與路徑)含孤立代理碼元(UTF-16代理對被拆開後只剩一半，String.prototype.isWellFormed()為false)者，
 建構時即拋出invalid opt.&lt;名&gt;: string contains lone surrogate(不回顯值)：UTF-8轉換會把孤立代理碼元改寫為U+FFFD，不同名稱將指向同一儲存</p>
 <p>注意: 寫入與主鍵查詢之字串須良構(第66項)：主鍵不得含孤立代理碼元或NUL，insert、insertBulk、save之數據字串值與鍵名(含巢狀、陣列元素)不得含孤立代理碼元(值之NUL不拒)；
 不合格者insert與insertBulk整批reject、save與del該筆ok為0附err、selectByPk回傳null，詳見各函數說明與README。
@@ -100,11 +103,11 @@ del該筆ok為0並附invalid data[索引].主鍵欄，不得刪除庫內與繼�
 <p>注意: 讀取即拋錯之輸入(第557項, R23): 已撤銷之Proxy、Symbol.toStringTag或ownKeys陷阱拋錯之物件、成員為存取器而拋錯者，經wsemi之chkReadable分辨後依原失敗通道拒絕，訊息為固定詞彙invalid &lt;名稱&gt;: must be a readable value(不含原例外文字)：
 建構之opt與其成員(opt.url、db、cl、fdModels、modelType、pk、storage、autoGenPk、useStable、useEncryption、logging)同步throw(invalid opt、invalid opt.&lt;成員&gt;)，不被當成未給而改用預設；
 七函數之option(invalid option、invalid option.&lt;成員&gt;)、data(invalid data)、selectByPk之pk(invalid pk)為reject，error事件恰一次且data為null，不連線、不寫入；genModelsByDB之option與genModelsByTabs之fd、tabs、opt同步throw。
-可讀而型別不符者行為不變(建構用預設、data為5/字串/null/{}/[]回空結果、selectByPk回null)；data內之id屬性、列之成員或陣列元素本身為不可讀之值(或無法複製者，如原型為null之Date、過深之巢狀)於複製階段即失敗，
+可讀而型別不符者行為不變(建構用預設，決定儲存位置之設定除外、data為5/字串/null/{}/[]回空結果、selectByPk回null)；data內之id屬性、列之成員或陣列元素本身為不可讀之值(或無法複製者，如原型為null之Date、過深之巢狀)於複製階段即失敗，
 與data本身不可讀同一通道與詞彙(invalid data: must be a readable value，reject且error事件恰一次、data為null，資料庫不變；複製處不分辨頂層或巢狀、不可讀或無法複製)。
 複製之後才讀取之原型存取器與繼承之存取器等所拋之外來錯誤，屬診斷出口(經遮罩之外來錯誤)而不轉為上述固定詞彙(已知限制，見R23)</p>
 <p>注意: 建構時opt只讀不寫(第1204項, V9)：不新增、不改動、不刪除呼叫端opt之任何鍵(凍結、封存、禁止擴充、只有getter之鍵與Proxy之set陷阱皆不影響建構)；各鍵恰讀取一次(存取器不被多讀)，
-業務鍵(url至useEncryption)先於診斷選項(logDetail、funLog)讀取(V11)。opt為原始值(5、'abc'等)者維持原TypeError，null維持原Cannot read properties of null</p>
+業務鍵(url至useEncryption)先於診斷選項(logDetail、funLog)讀取(V11)</p>
 <p>注意: sqlite加密(opt.useEncryption)之PRAGMA key為opt.url內之帳號與密碼解碼後之值，含單引號時，以兩個單引號轉義(第1204項, RD4)，不再使指令斷裂</p>
 <p>注意: 寫入函數(insert、insertBulk、save、del、delAll)與createStorage於資料庫操作完成後之關閉連線失敗，不改變已確定之結果，只輸出診斷(sequelize close failed)，不發出error事件；操作本身失敗者仍以原錯誤reject(R34)。
 select、selectByPk與呼叫端自行關閉實例者，關閉失敗仍為reject</p>
@@ -114,7 +117,7 @@ select、selectByPk與呼叫端自行關閉實例者，關閉失敗仍為reject<
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line195">line 195</a>
+        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line233">line 233</a>
     </li></ul></dd>
     
 
@@ -223,7 +226,7 @@ select、selectByPk與呼叫端自行關閉實例者，關閉失敗仍為reject<
                 </td>
             
 
-            <td class="description last"><p>輸入設定物件，預設{}</p>
+            <td class="description last"><p>輸入設定物件，undefined與null為未給，給了而不是物件者建構時拋出Error('invalid opt: must be an object')，預設{}</p>
                 <h6>Properties</h6>
                 
 
@@ -286,7 +289,7 @@ select、selectByPk與呼叫端自行關閉實例者，關閉失敗仍為reject<
                 </td>
             
 
-            <td class="description last"><p>輸入連接資料庫字串，資料庫可選'mssql'、'sqlite'、'mysql'、'mariadb'、'postgres'，預設'mssql://username:password@localhost:1433'。埠號須為1至65535之整數(sqlite不檢)。帳號與密碼各以百分比編碼書寫(即encodeURIComponent(帳號)、encodeURIComponent(密碼)；純英數者不變)，本套件解碼後使用，主機與埠不解碼：密碼含@、:、/等字元者須編碼，含%者寫為%25；無法解碼、解碼後含NUL、帳號密碼與主機之間以外另有@(加密之sqlite無主機，故不得有@)、或資料庫種類之後另有://者，建構時拋出Error(訊息前綴invalid username or password in opt.url)。未加密之sqlite不使用帳密，不檢亦不解碼(R36)。格式不合者建構時拋出Error(訊息前綴如invalid host in opt.url、invalid port in opt.url)，訊息內回顯之url只含scheme：scheme為上列五者之一時為'<scheme>://<em><strong>'，其餘(含無://者)整段為</strong></em>，不回顯主機、帳號與密碼(wsemi之maskDiagUrl)</p></td>
+            <td class="description last"><p>輸入連接資料庫字串，資料庫可選'mssql'、'sqlite'、'mysql'、'mariadb'、'postgres'，undefined與null為未給，給了而不是有內容之字串者建構時拋出Error('invalid opt.url: must be a non-empty string')，預設'mssql://username:password@localhost:1433'。埠號須為1至65535之整數(sqlite不檢)。帳號與密碼各以百分比編碼書寫(即encodeURIComponent(帳號)、encodeURIComponent(密碼)；純英數者不變)，本套件解碼後使用，主機與埠不解碼：密碼含@、:、/等字元者須編碼，含%者寫為%25；無法解碼、解碼後含NUL、帳號密碼與主機之間以外另有@(加密之sqlite無主機，故不得有@)、或資料庫種類之後另有://者，建構時拋出Error(訊息前綴invalid username or password in opt.url)。未加密之sqlite不使用帳密，不檢亦不解碼(R36)。格式不合者建構時拋出Error(訊息前綴如invalid host in opt.url、invalid port in opt.url)，訊息內回顯之url只含scheme：scheme為上列五者之一時為'<scheme>://<em><strong>'，其餘(含無://者)整段為</strong></em>，不回顯主機、帳號與密碼(wsemi之maskDiagUrl)</p></td>
         </tr>
 
     
@@ -326,7 +329,7 @@ select、selectByPk與呼叫端自行關閉實例者，關閉失敗仍為reject<
                 </td>
             
 
-            <td class="description last"><p>輸入為sqlite時，資料庫檔案所在位置字串，預設'./worm.db'。須為檔案路徑：含NUL字元(\0)、或恰為':memory:'者建構時拋出Error(訊息invalid opt.storage: string contains NUL、invalid opt.storage: must be a file path, an in-memory database is not supported，不回顯值)；含孤立代理碼元者亦拋出(invalid opt.storage: string contains lone surrogate)</p></td>
+            <td class="description last"><p>輸入為sqlite時，資料庫檔案所在位置字串，undefined與null為未給，給了而不是有內容之字串者建構時拋出Error('invalid opt.storage: must be a non-empty string')，任一段以點結尾者與最末段以半形空白結尾者亦拋出(invalid opt.storage: must not end with a dot、invalid opt.storage: must not end with a space，'file:'開頭者除外)，其他資料庫種類亦檢此三項，預設'./worm.db'。須為檔案路徑：含NUL字元(\0)、或恰為':memory:'者建構時拋出Error(訊息invalid opt.storage: string contains NUL、invalid opt.storage: must be a file path, an in-memory database is not supported，不回顯值)；含孤立代理碼元者亦拋出(invalid opt.storage: string contains lone surrogate)</p></td>
         </tr>
 
     
@@ -406,7 +409,7 @@ select、selectByPk與呼叫端自行關閉實例者，關閉失敗仍為reject<
                 </td>
             
 
-            <td class="description last"><p>輸入使用資料庫名稱字串，預設'worm'</p></td>
+            <td class="description last"><p>輸入使用資料庫名稱字串，undefined與null為未給，給了而不是有內容之字串者建構時拋出Error('invalid opt.db: must be a non-empty string')，預設'worm'</p></td>
         </tr>
 
     
@@ -446,7 +449,7 @@ select、selectByPk與呼叫端自行關閉實例者，關閉失敗仍為reject<
                 </td>
             
 
-            <td class="description last"><p>輸入使用資料表名稱字串，預設'test'</p></td>
+            <td class="description last"><p>輸入使用資料表名稱字串，undefined與null為未給，給了而不是有內容之字串者建構時拋出Error('invalid opt.cl: must be a non-empty string')，預設'test'</p></td>
         </tr>
 
     
@@ -486,7 +489,7 @@ select、selectByPk與呼叫端自行關閉實例者，關閉失敗仍為reject<
                 </td>
             
 
-            <td class="description last"><p>輸入資料表設定檔所在資料夾字串，預設'./models'</p></td>
+            <td class="description last"><p>輸入資料表設定檔所在資料夾字串，undefined與null為未給，給了而不是有內容之字串者建構時拋出Error('invalid opt.fdModels: must be a non-empty string')，任一段以點結尾者亦拋出(invalid opt.fdModels: must not end with a dot)，預設'./models'</p></td>
         </tr>
 
     
@@ -863,7 +866,7 @@ select、selectByPk與呼叫端自行關閉實例者，關閉失敗仍為reject<
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line1579">line 1579</a>
+        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line1607">line 1607</a>
     </li></ul></dd>
     
 
@@ -971,7 +974,7 @@ select、selectByPk與呼叫端自行關閉實例者，關閉失敗仍為reject<
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line3167">line 3167</a>
+        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line3195">line 3195</a>
     </li></ul></dd>
     
 
@@ -1094,7 +1097,7 @@ select、selectByPk與呼叫端自行關閉實例者，關閉失敗仍為reject<
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line2799">line 2799</a>
+        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line2827">line 2827</a>
     </li></ul></dd>
     
 
@@ -1442,7 +1445,7 @@ sequelize之Op Symbol、RegExp值、陣列值(請改用$in)、欄位層$and/$or�
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line3044">line 3044</a>
+        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line3072">line 3072</a>
     </li></ul></dd>
     
 
@@ -1773,15 +1776,16 @@ sequelize之Op Symbol、RegExp值、陣列值(請改用$in)、欄位層$and/$or�
 <p>診斷輸出(sql紀錄與建表、外鍵查詢失敗)經本套件單一出口：預設承接建構時之opt.logging、opt.logDetail、opt.funLog，標籤加前綴'genModelsByDB '(如'genModelsByDB sql'、'genModelsByDB tables catch')，option內給予者(型別正確)覆寫單次呼叫；連線字串、帳號、密碼與sqlite檔案路徑(含opt.url、option.username、option.password、option.storage)於細節皆以***遮罩</p>
 <p>option不可讀(已撤銷之Proxy、ownKeys陷阱或Symbol.toStringTag拋錯之物件)或其成員為存取器而拋錯者，展開時即同步throw固定詞彙invalid option: must be a readable value(不含原例外文字，不連線；第557項, R23)</p>
 <p>reject之值為w-auto-sequelize所給(其固定詞彙如need username原樣；後端錯誤中單次呼叫之憑證已由w-auto-sequelize遮罩)；w-auto-sequelize 1.0.118起參數無效亦reject、不同步拋出(本函數不包裝、不吞掉其promise)，
-本函數自身之同步throw只有option不可讀之invalid option: must be a readable value，以及option.storage非字串時path.resolve之TypeError(既有行為)</p>
-<p>option.db與option.fdModels(型別正確即非空字串者)優先於建構時之opt.db與opt.fdModels，models檔寫於option.fdModels所指之資料夾(第1204項RD5；前版以建構時之值蓋掉單次呼叫之option.db與option.fdModels)；
-型別不符或未給者沿用建構時之值(opt.db預設'worm'、opt.fdModels預設'./models')</p></li></ul></dd>
+本函數自身之同步throw只有option不可讀之invalid option: must be a readable value，與下列決定儲存位置之三鍵無效者</p>
+<p>option.db與option.fdModels優先於建構時之opt.db與opt.fdModels，models檔寫於option.fdModels所指之資料夾；option.db、option.fdModels、option.storage為undefined或null者為未給，前二者沿用建構時之值，option.storage為'./worm.db'。
+三鍵給了而不是有內容之字串者(空字串、數字、包裝物件等)同步throw Error('invalid option.&lt;鍵&gt;: must be a non-empty string')，不改用建構時之值或預設，否則會讀取或寫入沒有人指定之位置(R40)；不可讀、含孤立代理碼元者同為拒絕。
+option.fdModels之任一段以點結尾者為must not end with a dot；option.storage之限制同建構之opt.storage(另有最末段以空白結尾之must not end with a space，與option.dialect為'sqlite'時之NUL與':memory:')。拒絕皆先於任何連線與建立資料夾，訊息不含所給之值</p></li></ul></dd>
     
 
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line3227">line 3227</a>
+        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line3256">line 3256</a>
     </li></ul></dd>
     
 
@@ -1953,7 +1957,7 @@ sequelize之Op Symbol、RegExp值、陣列值(請改用$in)、欄位層$and/$or�
                 </td>
             
 
-            <td class="description last"><p>輸入sqlite資料庫檔案位置字串，預設'./worm.db'</p></td>
+            <td class="description last"><p>輸入sqlite資料庫檔案位置字串，未給(undefined、null)者為預設，給了而無效者同步throw，限制同建構之opt.storage，預設'./worm.db'</p></td>
         </tr>
 
     
@@ -1991,7 +1995,7 @@ sequelize之Op Symbol、RegExp值、陣列值(請改用$in)、欄位層$and/$or�
                 </td>
             
 
-            <td class="description last"><p>輸入資料庫名稱字串，優先於建構時之opt.db(預設'worm')，型別不符或未給者沿用建構時之opt.db</p></td>
+            <td class="description last"><p>輸入資料庫名稱字串，優先於建構時之opt.db(預設'worm')，未給(undefined、null)者沿用建構時之opt.db，給了而不是有內容之字串者同步throw</p></td>
         </tr>
 
     
@@ -2149,7 +2153,7 @@ sequelize之Op Symbol、RegExp值、陣列值(請改用$in)、欄位層$and/$or�
                 </td>
             
 
-            <td class="description last"><p>輸入models儲存的資料夾名稱字串，優先於建構時之opt.fdModels(預設'./models')，型別不符或未給者沿用建構時之opt.fdModels</p></td>
+            <td class="description last"><p>輸入models儲存的資料夾名稱字串，優先於建構時之opt.fdModels(預設'./models')，未給(undefined、null)者沿用建構時之opt.fdModels，給了而不是有內容之字串者與任一段以點結尾者同步throw</p></td>
         </tr>
 
     
@@ -2425,7 +2429,7 @@ sequelize之Op Symbol、RegExp值、陣列值(請改用$in)、欄位層$and/$or�
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line3311">line 3311</a>
+        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line3348">line 3348</a>
     </li></ul></dd>
     
 
@@ -2730,7 +2734,7 @@ sequelize之Op Symbol、RegExp值、陣列值(請改用$in)、欄位層$and/$or�
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line1615">line 1615</a>
+        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line1643">line 1643</a>
     </li></ul></dd>
     
 
@@ -2839,7 +2843,7 @@ sequelize之Op Symbol、RegExp值、陣列值(請改用$in)、欄位層$and/$or�
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line1425">line 1425</a>
+        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line1453">line 1453</a>
     </li></ul></dd>
     
 
@@ -3060,7 +3064,7 @@ hook於其上設定之自訂屬性呼叫端亦讀不到；save、del、delAll，
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line1971">line 1971</a>
+        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line1999">line 1999</a>
     </li></ul></dd>
     
 
@@ -3447,7 +3451,7 @@ mssql因綁定參數數量上限會由驅動層自動拆為多語句送出，實
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line2191">line 2191</a>
+        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line2219">line 2219</a>
     </li></ul></dd>
     
 
@@ -3798,7 +3802,7 @@ data或option不可讀者整批reject(invalid data: must be a readable value、i
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line2628">line 2628</a>
+        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line2656">line 2656</a>
     </li></ul></dd>
     
 
@@ -4183,7 +4187,7 @@ sequelize之Op Symbol、RegExp值、陣列值(請改用$in)、欄位層$and/$or�
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line1663">line 1663</a>
+        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line1691">line 1691</a>
     </li></ul></dd>
     
 
@@ -4519,7 +4523,7 @@ sequelize之Op Symbol、RegExp值、陣列值(請改用$in)、欄位層$and/$or�
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line1783">line 1783</a>
+        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line1811">line 1811</a>
     </li></ul></dd>
     
 
@@ -4845,7 +4849,7 @@ sequelize之Op Symbol、RegExp值、陣列值(請改用$in)、欄位層$and/$or�
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Sun Dec 27 2026 13:51:36 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Sun Dec 27 2026 22:15:59 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>
