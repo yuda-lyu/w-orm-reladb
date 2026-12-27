@@ -9,11 +9,11 @@ import wo from '../src/WOrmReladb.mjs'
 //  R20-2 sqlite 之 opt.storage 恰為 ':memory:': 建構時 throw `invalid opt.storage: must be a file path, an in-memory database is not supported`
 //        (opt.storage 經 path.resolve, 故不是記憶體資料庫; 各函數每次 init＋close, 記憶體庫無法跨呼叫保留)
 //  R20-3 訊息為固定詞彙, 不回顯值(dspec 輸入參數之檢測機制 §6 V20); useEncryption 之 sqlite 同
-//  R20-4 邊界: 只拒「含 NUL」與「恰為 ':memory:'」; 其他名稱(含形似者、明確之檔案路徑寫法)照常接受; 預設 storage 照常
+//  R20-4 邊界: 只拒「含 NUL」與「恰為 ':memory:'」; 其他名稱(含形似者、明確之檔案路徑寫法)照常接受; 預設 storage 照常. 給了而不是有內容之字串者與以點結尾者另依 R40 拒絕
 //  R20-5 其他方言(mssql、mysql、mariadb、postgres)不檢(opt.storage 只供 sqlite 使用)
 //  R20-6 順序: 孤立代理碼元(R13)與 opt.db、opt.cl 之檢核先於本規則; url 之 dialect 無效者先報 url 之錯
 //  R20-7 拒收時不改動呼叫端之 opt.storage、不建立任何檔案或資料夾
-//  R20-8 接線站點掃描: chkOrmStr 於 WOrmReladb.mjs 兩處(建構迴圈、sqlite 之 storage NUL), 程式碼中 ':memory:' 字面恰兩處(storageRaw 之拒收、closeTxConn 之記憶體資料庫判斷)
+//  R20-8 接線站點掃描: 程式碼中 ':memory:' 字面恰兩處(storageRaw 之拒收、closeTxConn 之記憶體資料庫判斷)
 //行為之端到端驗證(各函數不得被呼叫到、不建立檔案)見 api-sqlite-open 之 R20
 
 
@@ -152,12 +152,10 @@ describe('opt.storage 建構時拒收(unit)', function() {
             memoryPrefix: 'x:memory:',
             memoryUpper: ':MEMORY:',
             memorySpaceBefore: ' :memory:',
-            memorySpaceAfter: ':memory: ',
             memoryExplicitPath: './:memory:', //明確之檔案路徑寫法(POSIX 下為檔案名稱 :memory:), 不同於哨兵值 ':memory:'
             memoryInDir: ':memory:/a.sqlite',
             fileUri: 'file::memory:',
-            emptyFallsBackToDefault: '', //非空字串才算有給, 空字串用預設值
-            nonStringFallsBackToDefault: 5, //非字串用預設值
+            nullFallsBackToDefault: null, //未給, 用預設值
             replacementChar: 'a�b.sqlite',
             emoji: 'a\u{1F600}b.sqlite',
             cjk: '資料庫.sqlite',
@@ -168,6 +166,16 @@ describe('opt.storage 建構時拒收(unit)', function() {
         for (let [k, s] of Object.entries(okForms)) {
             it(`${k} → 不 throw`, function() {
                 assert.doesNotThrow(() => mk(s))
+            })
+        }
+
+        it('memorySpaceAfter(:memory:加一空白): 檔名以空白結尾, 其原因不是本規則之二者(R40)', function() {
+            assert.throws(() => mk(':memory: '), (err) => msgOf(err) === 'invalid opt.storage: must not end with a space')
+        })
+
+        for (let [k, s] of [['空字串', ''], ['非字串', 5]]) {
+            it(`${k}: 給了而無效, 不用預設值而拒絕, 其原因不是本規則之二者(R40)`, function() {
+                assert.throws(() => mk(s), (err) => msgOf(err) === 'invalid opt.storage: must be a non-empty string')
             })
         }
 
@@ -240,7 +248,7 @@ describe('opt.storage 建構時拒收(unit)', function() {
         let src = (fn) => fs.readFileSync(`./src/${fn}`, 'utf8').replace(/\r\n/g, '\n').replace(/^[ \t]*\/\*[\s\S]*?\*\//gm, '').replace(/\/\/.*$/gm, '')
         let count = (s, re) => (s.match(re) || []).length
 
-        it(':memory: 字面於 src 程式碼中恰在 WOrmReladb.mjs 兩處: 一處為 storageRaw 之拒收, 一處為 closeTxConn 之記憶體資料庫判斷', function() {
+        it(':memory: 字面於 src 程式碼中恰在 WOrmReladb.mjs 兩處: 一處為 chkStorageSqlite 之拒收, 一處為 closeTxConn 之記憶體資料庫判斷', function() {
             let ns = {}
             for (let fn of fs.readdirSync('./src').filter((v) => /\.(mjs|js)$/.test(v))) {
                 let n = count(src(fn), /:memory:/g)
@@ -250,18 +258,20 @@ describe('opt.storage 建構時拒收(unit)', function() {
             }
             assert.deepStrictEqual(ns, { 'WOrmReladb.mjs': 2 })
             let w = src('WOrmReladb.mjs')
-            assert.strictEqual(count(w, /if \(storageRaw === ':memory:'\) \{\s*throw new Error\(/g), 1)
+            assert.strictEqual(count(w, /let chkStorageSqlite = \(v\) => \{\s*let why = chkOrmStr\(v\)\s*if \(why === null && v === ':memory:'\) \{/g), 1)
             assert.strictEqual(count(w, /async function closeTxConn\([^)]*\) \{\s*let c = t\.connection\s*if \(c\.filename === ':memory:'\) \{\s*return\s*\}/g), 1)
         })
 
         it('sqlite 之拒收判斷在 dialect 確定之後、opt.storage 被 path.resolve 之前', function() {
             let w = src('WOrmReladb.mjs')
             let iDialect = w.indexOf(`throwUrlErr('invalid dialect in opt.url')`)
-            let iMem = w.indexOf(`':memory:'`)
+            let iMem = w.indexOf('chkStorageSqlite(storageRaw)')
             let iResolve = w.indexOf('path.resolve(opt.storage)')
             assert.ok(iDialect > 0 && iMem > 0 && iResolve > 0)
             assert.ok(iDialect < iMem, 'dialect 確定後才檢(僅 sqlite)')
             assert.ok(iMem < iResolve, '須於 path.resolve 之前判斷(之後即非哨兵值)')
+            let iCall = w.indexOf('chkStorageSqlite(storageCallRaw)')
+            assert.ok(iCall > 0 && iCall < w.indexOf('path.resolve(storageCallRaw)'), 'genModelsByDB 同')
         })
 
     })

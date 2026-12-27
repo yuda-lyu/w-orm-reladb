@@ -7,8 +7,8 @@ import wo from '../src/WOrmReladb.mjs'
 
 //第1204項(rd1204)RD5: genModelsByDB之option優先序與失敗通道(僅以sqlite驗證, 不動docker容器)
 //規格句(README、JSDoc: option.db為資料庫名稱、option.fdModels為models儲存資料夾; w-auto-sequelize 1.0.118之失敗一律reject):
-//  S1 option.db(非空字串)優先於建構時opt.db; 未給或型別不符者沿用建構時opt.db
-//  S2 option.fdModels(非空字串)優先於建構時opt.fdModels, models檔寫在option指向之資料夾; 未給或型別不符者沿用建構時opt.fdModels
+//  S1 option.db(非空字串)優先於建構時opt.db; 未給(undefined、null)者沿用建構時opt.db; 給了而無效者同步拋錯(R40規則9, 各種無效值見unit-gendb-loc)
+//  S2 option.fdModels(非空字串)優先於建構時opt.fdModels, models檔寫在option指向之資料夾; 未給者沿用建構時opt.fdModels; 給了而無效者同步拋錯, 兩處皆不寫
 //  S3 未文件化之option.database、option.directory不生效(由db、fdModels決定; 與舊版同)
 //  S4 option凍結(Object.freeze)仍可使用(不改動呼叫端之option)
 //  S5 失敗一律reject(不同步拋出; 非法參數、不可作為檔名之表名整批拒收且不寫任何models檔、不回顯表名), 與R17-7f之更正一致
@@ -114,10 +114,16 @@ describe('api-gendb-option', function() {
             assert.deepStrictEqual(dbs, [CALL_DB])
         })
 
-        it('option.db型別不符或為空字串: 沿用建構時opt.db', async function() {
-            for (let bad of ['', 0, 123, true, false, null, {}, [], () => 'x']) {
-                let { dbs } = await spyDb(() => wo(getOpt()).genModelsByDB(getCall({ db: bad })))
-                assert.deepStrictEqual(dbs, [CTOR_DB], `option.db=${typeof bad}`)
+        it('option.db為undefined或null: 沿用建構時opt.db; 給了而無效: 同步拋錯, 不連線', async function() {
+            for (let v of [undefined, null]) {
+                let { dbs } = await spyDb(() => wo(getOpt()).genModelsByDB(getCall({ db: v })))
+                assert.deepStrictEqual(dbs, [CTOR_DB], String(v))
+            }
+            for (let bad of ['', 0, 123, true, false, {}, [], () => 'x']) {
+                let { dbs } = await spyDb(() => {
+                    assert.throws(() => wo(getOpt()).genModelsByDB(getCall({ db: bad })), /^Error: invalid option\.db: must be a non-empty string$/)
+                })
+                assert.deepStrictEqual(dbs, [], `option.db=${typeof bad}`)
             }
         })
 
@@ -138,12 +144,16 @@ describe('api-gendb-option', function() {
             assert.ok(!hasUsers(fdCtor), '建構時之資料夾不應被寫入')
         })
 
-        it('option.fdModels型別不符或為空字串: 沿用建構時opt.fdModels(不因型別不符而reject)', async function() {
-            for (let bad of ['', 0, 123, true, false, null, {}, [], () => 'x']) {
+        it('option.fdModels為undefined或null: 沿用建構時opt.fdModels; 給了而無效: 同步拋錯, 不建立建構時之資料夾', async function() {
+            for (let v of [undefined, null]) {
                 rmFd(fdCtor)
-                await wo(getOpt()).genModelsByDB(getCall({ fdModels: bad }))
-                assert.ok(hasUsers(fdCtor), `option.fdModels=${typeof bad}: 應寫在建構時之資料夾`)
-                assert.ok(!hasUsers(fdCall))
+                await wo(getOpt()).genModelsByDB(getCall({ fdModels: v }))
+                assert.ok(hasUsers(fdCtor), `option.fdModels=${v}: 應寫在建構時之資料夾`)
+            }
+            rmFd(fdCtor)
+            for (let bad of ['', 0, 123, true, false, {}, [], () => 'x']) {
+                assert.throws(() => wo(getOpt()).genModelsByDB(getCall({ fdModels: bad })), /^Error: invalid option\.fdModels: must be a non-empty string$/)
+                assert.ok(!fs.existsSync(fdCtor), `option.fdModels=${typeof bad}`)
             }
         })
 
@@ -188,7 +198,7 @@ describe('api-gendb-option', function() {
 
         it('非法參數(port不是整數、dialect不在清單)reject固定詞彙, 不同步拋出', async function() {
             let w = wo(getOpt())
-            //option.storage非字串時path.resolve之同步TypeError為既有行為, 不在本輪範圍(列〈範圍外發現〉), 故不含該案
+            //決定儲存位置之db、fdModels、storage無效者為同步拋出(R40規則9), 故不含該案
             for (let ex of [{ port: 'abc' }, { dialect: 'nosuch' }]) {
                 let pm = null
                 assert.doesNotThrow(() => {

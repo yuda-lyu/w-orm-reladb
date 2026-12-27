@@ -10,7 +10,7 @@ import { HOSTILE, GIVEN_BAD, NOT_GIVEN, ABSENT, mkRevoked, mkTagThrow, mkKeysThr
 //第557項(rulebook R22、R23)之不連線測試: 建構(opt容器與成員)、genModelsByTabs、chkWf之strictPk、站點盤點(原始碼掃描)
 //規格句(共同規則一、二、四): 主鍵[給了而非字串或有限數字]一律拒絕, [未帶]只有undefined、null、空字串; 讀取即拋錯之輸入依原失敗通道(建構與genModelsByTabs為同步throw)拒絕,
 //訊息固定詞彙invalid <名稱>: must be a readable value, 不含原例外文字; 判斷函數(isestr、isbol、iseobj、isearr)回false之後才以chkReadable分辨[不可讀]與[型別不符];
-//可讀而型別不符者照既有處理(用預設等)、存取器拋錯維持原錯誤文字
+//可讀而型別不符者照既有處理(用預設等)、存取器拋錯維持原錯誤文字; 建構之opt與決定儲存位置之五鍵除外, 給了而無效者拒絕(R40, 逐值之全集見unit-storeopt)
 
 
 let dir = './test/_tmp/readable-unit'
@@ -24,6 +24,7 @@ let baseOpt = () => ({ url: 'sqlite://:', db: 'worm', cl: 'users', fdModels: './
 
 let STR_MEMBERS = ['url', 'db', 'cl', 'fdModels', 'modelType', 'pk', 'storage']
 let BOL_MEMBERS = ['autoGenPk', 'useStable', 'useEncryption']
+let LOC_MEMBERS = ['url', 'db', 'cl', 'fdModels', 'storage']
 
 
 describe('建構: opt容器與成員之可讀性(R23)', function() {
@@ -50,12 +51,16 @@ describe('建構: opt容器與成員之可讀性(R23)', function() {
             })
         }
 
-        it(`opt.${m}為可讀而型別不符之值(ownKeys拋錯、5、new String、null、空字串、${BOL_MEMBERS.includes(m) ? '字串x、new Boolean' : 'true'}): 照既有行為用預設, 不拒絕`, function() {
-            //R23.2: 可讀而型別不符者行為不變
+        it(`opt.${m}為可讀而型別不符之值(ownKeys拋錯、5、new String、null、空字串、${BOL_MEMBERS.includes(m) ? '字串x、new Boolean' : 'true'}): ${LOC_MEMBERS.includes(m) ? '非不可讀, 以給了而無效拒絕; null為未給而用預設' : '照既有行為用預設, 不拒絕'}`, function() {
+            //R23.2: 可讀而型別不符者行為不變; 決定儲存位置之鍵依R40拒絕, 其訊息與不可讀者不同
             let vs = [mkKeysThrow(), 5, new String('a'), null, '']
             vs.push(...(BOL_MEMBERS.includes(m) ? ['x', new Boolean(true)] : [true]))
             for (let v of vs) {
                 let o = { ...baseOpt(), [m]: v }
+                if (LOC_MEMBERS.includes(m) && v !== null) {
+                    assert.throws(() => wo(o), (err) => msgOf(err) === `invalid opt.${m}: must be a non-empty string`)
+                    continue
+                }
                 let w = wo(o)
                 assert.strictEqual(typeof w.select, 'function')
             }
@@ -97,11 +102,11 @@ describe('建構: opt容器與成員之可讀性(R23)', function() {
         assert.throws(() => wo(mkGetTrapStr()), (err) => msgOf(err) === FIX('opt.url') && msgOf(err).indexOf('SECRET') < 0)
     })
 
-    it('opt為可讀之值(標籤拋錯、ownKeys拋錯物件)行為不變(成員讀取不受影響, 建構成功); null與5維持原TypeError', function() {
-        //R23.2: 可讀而不合格者照既有處理; 原始值之拋錯文字不變(未納入本規則)
+    it('opt為可讀之值(標籤拋錯、ownKeys拋錯物件)行為不變(成員讀取不受影響, 建構成功); null為未給, 5以固定詞彙拒絕而不是不可讀', function() {
+        //R23.2: 可讀而不合格者照既有處理; opt給了而不是物件者依R40
         assert.strictEqual(typeof wo(Object.assign(mkTagThrow(), baseOpt())).select, 'function')
-        assert.throws(() => wo(null), (err) => err instanceof TypeError && msgOf(err).indexOf('Cannot read properties of null') >= 0)
-        assert.throws(() => wo(5), (err) => err instanceof TypeError)
+        assert.strictEqual(typeof wo(null).select, 'function')
+        assert.throws(() => wo(5), (err) => err.constructor === Error && msgOf(err) === 'invalid opt: must be an object')
     })
 
     it('有效輸入不多讀: 建構各成員之讀取次數不超過修前(url 4、db 2、cl 2、fdModels 1、modelType 1、pk 1、storage 5、autoGenPk 1、useStable 2、useEncryption 2)', function() {
@@ -346,13 +351,18 @@ describe('站點盤點(原始碼掃描, R22、R23)', function() {
     let gmt = read('./src/genModelsByTabs.mjs')
     let count = (s, re) => (s.match(re) || []).length
 
-    it('建構: 10個以判斷函數判定呼叫端值之站點(7個isestr、3個isbol)皆經pickOpt(單一出口: readOpt讀取該鍵恰一次, 判為無效後才以chkReadable探針; 第1204項V9/V11)', function() {
+    it('建構: 5個決定儲存位置之鍵經pickLoc取原值(由getLoc判定, R40), 其餘5個以判斷函數判定呼叫端值之站點(2個isestr、3個isbol)經pickOpt(單一出口: readOpt讀取該鍵恰一次, 判為無效後才以chkReadable探針; 第1204項V9/V11)', function() {
         let re = /opt\.(\w+) = pickOpt\(optIn, '(\w+)', (isestr|isbol), /g
         let hits = [...src.matchAll(re)].map((m) => [m[3], m[1], m[2]])
         assert.deepStrictEqual(hits.map((v) => v[1]), hits.map((v) => v[2]), '賦值之成員名須與讀取之成員名一致')
-        assert.deepStrictEqual(hits.map((v) => v[1]).sort(), [...STR_MEMBERS, ...BOL_MEMBERS].sort())
-        assert.strictEqual(hits.filter((v) => v[0] === 'isestr').length, 7)
+        assert.deepStrictEqual(hits.map((v) => v[1]).sort(), [...STR_MEMBERS.filter((k) => !LOC_MEMBERS.includes(k)), ...BOL_MEMBERS].sort())
+        assert.strictEqual(hits.filter((v) => v[0] === 'isestr').length, 2)
         assert.strictEqual(hits.filter((v) => v[0] === 'isbol').length, 3)
+        let locs = [...src.matchAll(/opt\.(\w+) = pickLoc\(optIn, '(\w+)'\)/g)].map((m) => [m[1], m[2]])
+        assert.deepStrictEqual(locs.map((v) => v[0]), locs.map((v) => v[1]), '賦值之成員名須與讀取之成員名一致')
+        assert.deepStrictEqual(locs.map((v) => v[0]).sort(), [...LOC_MEMBERS].sort())
+        assert.deepStrictEqual([...src.matchAll(/opt\.(\w+) = getLoc\('(\w+)', opt\.(\w+), /g)].map((m) => m.slice(1, 4)).sort(), LOC_MEMBERS.filter((k) => k !== 'storage').sort().map((k) => [k, k, k]))
+        assert.strictEqual(count(src, / opt\.storage = getStorage\(opt\.storage\)/g), 1, 'storage另有最末段之檢核, 由getStorage判定')
         assert.strictEqual(count(src, /\bis(?:estr|bol)\(opt\./g), 0, '建構段不得再以opt.<成員>直接餵判斷函數(須經pickOpt)')
         assert.strictEqual(count(src, /\bis(?:estr|bol)\(readOpt\(/g), 0, '建構段不得再於判斷處與探針處各讀取一次(讀兩次: 存取器之副作用與前後不一致)')
         assert.strictEqual(count(src, /readOpt\(optIn, 'logging'\)/g), 1, 'opt.logging之讀取亦經readOpt(讀optIn, 不讀快照)')
@@ -382,7 +392,7 @@ describe('站點盤點(原始碼掃描, R22、R23)', function() {
     })
 
     it('chkReadable呼叫之全集(探針唯一出處為wsemi, 不自寫探針)', function() {
-        assert.strictEqual(count(src, /\bchkReadable\(/g), 6, 'WOrmReladb.mjs: readOpt、pickOpt、getOpt、isUnreadableData(2)、selectByPk')
+        assert.strictEqual(count(src, /\bchkReadable\(/g), 7, 'WOrmReladb.mjs: readOpt、pickOpt、pickLoc、getOpt、isUnreadableData(2)、selectByPk')
         assert.strictEqual(count(cv, /\bchkReadable\(/g), 0, 'cvFind.mjs: normPk不讀取物件、chkWf之strictPk於讀取處捕捉存取器拋錯, 不需探針')
         assert.strictEqual(count(gmt, /\bchkReadable\(/g), 1, 'genModelsByTabs.mjs: assertReadable')
         for (let s of [src, gmt]) {

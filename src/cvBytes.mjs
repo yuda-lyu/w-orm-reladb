@@ -37,7 +37,16 @@ let isRaw = (v) => isBytes(v) && !Buffer.isBuffer(v)
 let isBit = (v) => Buffer.isBuffer(v) && v.length === 1 && v[0] <= 1
 
 
-//toBuffer, 換為所指範圍之Buffer, 與原值共用記憶體; 陣列者每個數字一個位元組
+/**
+ * 將位元組值換為其所指範圍之Buffer
+ *
+ * 註: 與原值共用記憶體，改動其一即改動另一方，須獨立者由呼叫端自行複製；數字陣列者無可共用，為新配置之Buffer，每個數字一個位元組
+ * 註: 不檢核所給之值，須先以isBytes判定，或為數字陣列
+ *
+ * @ignore
+ * @param {Buffer|TypedArray|DataView|ArrayBuffer|SharedArrayBuffer|Array} v 輸入位元組值或數字陣列
+ * @returns {Buffer} 回傳Buffer
+ */
 let toBuffer = (v) => (ArrayBuffer.isView(v) ? Buffer.from(v.buffer, v.byteOffset, v.byteLength) : Buffer.from(v))
 
 
@@ -148,4 +157,4 @@ function cvBytes(md, v) {
 
 
 export default cvBytes
-export { isBytes, isBinCol, isNoBytesCol }
+export { isBytes, isBinCol, isNoBytesCol, toBuffer }

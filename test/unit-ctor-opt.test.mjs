@@ -29,6 +29,9 @@ let GOOD = {
     funLog: () => {},
 }
 
+//WRONG, 各鍵皆補預設而建構成功者: 決定儲存位置之鍵只有undefined、null為未給(給了而無效者拒絕, R40), 其餘鍵型別錯誤者用預設
+let WRONG = { url: URL_, db: null, cl: undefined, fdModels: null, modelType: {}, logging: 'yes', pk: 0, autoGenPk: 'x', useStable: 1, storage: null, useEncryption: 'y', logDetail: 'z', funLog: 5 }
+
 //快照: 全部自有鍵(含不可列舉與Symbol)與其描述子
 let snap = (o) => {
     let ks = [...Object.getOwnPropertyNames(o), ...Object.getOwnPropertySymbols(o)]
@@ -40,7 +43,7 @@ let cases = [
     ['只給url', () => ({ url: URL_ })],
     ['url與storage', () => ({ url: URL_, storage: './x.sqlite' })],
     ['全部合法值', () => ({ ...GOOD })],
-    ['型別全錯(各鍵皆補預設)', () => ({ url: URL_, db: 5, cl: '', fdModels: null, modelType: {}, logging: 'yes', pk: 0, autoGenPk: 'x', useStable: 1, storage: 7, useEncryption: 'y', logDetail: 'z', funLog: 5 })],
+    ['各鍵皆補預設(儲存位置之鍵為null或undefined, 其餘型別錯誤)', () => ({ ...WRONG })],
     ['useEncryption為真', () => ({ url: 'sqlite://u:p', useEncryption: true })],
     ['附加之無關鍵', () => ({ url: URL_, extra1: 1, [Symbol('s')]: 2 })],
 ]
@@ -64,6 +67,15 @@ describe('unit-ctor-opt', function() {
             })
         }
 
+        it('儲存位置之鍵給了而無效(R40), 建構拋錯: opt逐鍵相同, 他鍵之預設亦未寫入', function() {
+            for (let [k, v] of [['url', 5], ['db', 5], ['cl', ''], ['storage', 7], ['fdModels', '']]) {
+                let o = { [k]: v }
+                let before = snap(o)
+                assert.throws(() => wo(o), (err) => err.message === `invalid opt.${k}: must be a non-empty string`)
+                assert.deepStrictEqual(snap(o), before)
+            }
+        })
+
         it('封存(seal)與禁止擴充(preventExtensions)之opt可建構', function() {
             for (let f of [Object.seal, Object.preventExtensions]) {
                 let o = f({ url: URL_ })
@@ -85,7 +97,7 @@ describe('unit-ctor-opt', function() {
 
         it('Proxy之set、defineProperty、deleteProperty陷阱一律不被觸發', function() {
             let hit = []
-            let p = new Proxy({ url: URL_, db: 5 }, {
+            let p = new Proxy({ url: URL_, db: null, pk: 5 }, {
                 set: () => {
                     hit.push('set')
                     throw new Error('trap')
@@ -151,10 +163,10 @@ describe('unit-ctor-opt', function() {
             }
         })
 
-        it('型別錯誤之值(各鍵補預設)亦各只讀一次', function() {
+        it('未給或型別錯誤之值(各鍵補預設)亦各只讀一次', function() {
             let log = []
             let o = {}
-            let bad = { url: URL_, db: 5, cl: '', fdModels: null, modelType: {}, logging: 'yes', pk: 0, autoGenPk: 'x', useStable: 1, storage: 7, useEncryption: 'y', logDetail: 'z', funLog: 5 }
+            let bad = WRONG
             for (let k of Object.keys(bad)) {
                 Object.defineProperty(o, k, {
                     get: () => {
@@ -196,12 +208,12 @@ describe('unit-ctor-opt', function() {
         })
     })
 
-    describe('V12 預設值: 未給或型別不符之fdModels採預設./models', function() {
+    describe('V12 預設值: 未給之fdModels採預設./models(給了而無效者拒絕, 見unit-storeopt)', function() {
         //版控內之models/users.js(cl為users)須由預設之./models載入; 預設若失效(如成為undefined), init之importModels即以固定訊息失敗(err非null)
         let opts = [
             ['未給fdModels', () => ({ url: URL_, cl: 'users', storage: './test/_tmp/unit-ctor-opt/def.sqlite' })],
             ['fdModels為null', () => ({ url: URL_, cl: 'users', fdModels: null, storage: './test/_tmp/unit-ctor-opt/def.sqlite' })],
-            ['fdModels為空字串', () => ({ url: URL_, cl: 'users', fdModels: '', storage: './test/_tmp/unit-ctor-opt/def.sqlite' })],
+            ['fdModels為undefined', () => ({ url: URL_, cl: 'users', fdModels: undefined, storage: './test/_tmp/unit-ctor-opt/def.sqlite' })],
         ]
         for (let [label, mk] of opts) {
             it(label, async function() {

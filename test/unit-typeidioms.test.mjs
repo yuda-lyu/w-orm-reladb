@@ -14,7 +14,7 @@ let sites = (f) => listIdioms(read(f)).map((v) => `${v.kind}@${v.line}`)
 
 //各檔釘住之站點數(修後)
 let PIN = {
-    'WOrmReladb.mjs': 5, //OR4(delAll之scope檢核)已改isarr0; 其餘為typeof object/function(722、1085)、typeof opt(73)、toString.call(470)、typeof label(2382)
+    'WOrmReladb.mjs': 4, //OR4(delAll之scope檢核)已改isarr0, opt本身之判斷已改由chkOpt(R40); 其餘為typeof object/function 2處、toString.call、typeof label
     'cvFind.mjs': 19, //OR13、OR14、OR15、OR18與RD6之訊息(toString.call)已移除; 其餘未列入OR清單(197、393、496、619、625、630、727、747、758、764、795、852、874、1032x2、1050、1063、1125、1161)
     'importModels.mjs': 0, //OR16
     'mergeOptLog.mjs': 0, //OR11

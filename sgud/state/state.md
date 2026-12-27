@@ -2,7 +2,7 @@
 
 本檔記當前已開發功能之最新狀態(各功能做到哪裡、對應之規則帳本條目與測試檔、已知缺口與待辦、最近一次驗證或發布之版本),只記現況、不寫過程(過程見 `sgud/exp/experience.md`)。藍圖(規則)見 `sgud/rule/rulebook.md` 之索引與其分冊。
 
-- 套件版本:`package.json` 1.1.105;R39 之 8.–12.(2026-12-27)之行為改動屬晚於 1.1.105 之版本(發布由使用者負責)。依賴 `wsemi` `^1.9.127`、`w-auto-sequelize` `^1.0.128`、`tedious` `^20.6.0`(要求 Node >= 22)、`sqlite3` `^6.0.1`、`json5` `^2.2.3`、devDependency `w-package-tools` `^1.1.42`。本套件不直接 `import dayjs`(dist 內嵌之 dayjs 由 wsemi 帶入)。
+- 套件版本:`package.json` 1.1.106;R40(2026-12-27)之行為改動屬晚於 1.1.106 之版本(發布由使用者負責)。依賴 `wsemi` `^1.9.128`、`w-auto-sequelize` `^1.0.129`、`tedious` `^20.6.0`(要求 Node >= 22)、`sqlite3` `^6.0.1`、`json5` `^2.2.3`、devDependency `w-package-tools` `^1.1.43`。本套件不直接 `import dayjs`(dist 內嵌之 dayjs 由 wsemi 帶入)。
 - 本檔於 2026-10-28(reladb-run01)首次建立;更早之功能現況請以 `sgud/rule/rulebook.md` 之 R1–R16 與〈破壞性變更紀錄〉為準。
 
 ## 功能現況
@@ -17,6 +17,7 @@
 | **`genModelsByDB` 失敗改 reject(第 208 項,2026-10-31)** | R17-7f(更正) | `api-diaglog-gen`、`api-diaglog-wire` | 完成:README/JSDoc/帳本已更正,測試已改並補 reject 案(見下) |
 | **sqlite storage 無法開啟時各函數須 settle(第 210 項,2026-10-31)** | R19 | `api-sqlite-open`(104 案,含第 213 項增 31 案)、`unit-sqlite-open`(11 案);情境 `test/tools/sqliteOpenScenario.mjs` | 完成:屬實並已修(`src/dropUnopenedConn.mjs`、`closeSequelize` 呼叫);見下 |
 | **MSSQL 連線預設加密;tedious 20.3.8,伺服器不協商加密時連線失敗而非明文登入(td01,2026-11-09)** | R21 | `api-tdsencrypt`(36 案,假 TDS 伺服器,不需 docker)、`api-tdsencrypt-real`(經 `api-mssql.test.mjs`,真 SQL Server 2022 容器 1 案)、`unit-tdsencrypt`(14 案);工具 `test/tools/fakeTds.mjs` | 完成(見〈td01〉段);未外露加密選項(呼叫端無法連至不支援加密之 MSSQL),需否新增選項待主控裁示 |
+| **決定儲存位置之設定(`opt`、`opt.url`、`opt.db`、`opt.cl`、`opt.storage`、`opt.fdModels`)給了而無效者建構時拋錯,不改用預設;`storage`、`fdModels` 之任一段以點結尾者與 `storage` 之檔名以空白結尾者拒絕(`file:` 開頭之 `storage` 除外);`genModelsByDB` 之 `option.db`、`option.fdModels`、`option.storage` 依同一判準** | R40 | `unit-storeopt`、`unit-gendb-loc`、`api-gendb-option`(工具 `test/tools/storeOptCases.mjs`、`storeOptWatch.mjs`) | 完成(2026-12-27;晚於 1.1.106) |
 | **sqlite 之 opt.storage 含 NUL 或恰為 `:memory:` 於建構時拒收(第 213 項,2026-10-31)** | R20(R13、R19 相關句已更正) | `unit-storage`(51 案)、`api-sqlite-open`(R20-9、R20-10;104 案)、`unit-wellformed`(盤點案)、`unit-diaglog`(站點全集案) | 完成:屬實並已修(`src/WOrmReladb.mjs` 建構段);見下 |
 | **主鍵「給了而非字串或有限數字」即拒絕、讀取即拋錯之輸入依原失敗通道拒絕並改用 wsemi `chkReadable`(第 557 項,2026-11-20;全族對齊輪 oro557g2 同日)** | R22、R23 | `api-pkgiven`(經 `api-sqlite`、`api-mssql`)、`api-readable`、`unit-readable`;輸入工廠 `test/tools/hostile.mjs`;`unit-diaglog` 站點全集案已隨新站點更新;對齊輪改釘 `unit-wellformed`、`unit-cvfind`、`api-wellformed` | 完成(見〈第 557 項〉段);全族對齊輪已落實 A3(複製階段之巢狀不可讀值轉固定詞彙)、A6(`new String`/`new Number` 改拒絕、不拆包裝) |
 | **主鍵只認自有可列舉之資料屬性:繼承或自有不可列舉之主鍵視為「未帶」(第 569 項,2026-11-20)** | R25 | `unit-pkown`(`isOwnPk`、`chkWf` 矩陣)、`api-pkown`(經 `api-sqlite`、`api-mssql`) | 完成(見〈第 569 項〉段) |
@@ -50,7 +51,7 @@
 - `importModels` 為系列內匯入 model 檔之單一實作(w-orm-mdb 深層引用之,1.1.94 起以 `opt.pk` 給主鍵欄名):model 完全沒有主鍵設定時以 `opt.pk` 欄為主鍵(函數 `patchPk`,原 `patchIdPk` 寫死 `id`),只於記憶體內;型別取自 `sequelize.constructor`。規則 R9,測試 `unit-importmodels-name` S6。
 - 站點守門:`test/unit-gen-guard.test.mjs`(13 案)以 AST 掃描 `src/genModelsByTabs.mjs`,樣板字串運算式、單一出口呼叫與匯入皆有固定全集;新增或改動站點未入表即失敗(R29)。`test/unit-cvfind-noecho.test.mjs` 另以 AST 掃 `src/cvFind.mjs` 之 `err(…)` 第一引數(含串接)不得含條件值(R31)。
 - 變異檢查(自訂 66 個,每個裁示至少一個、裁示 1 逐站點):首輪殺 55、存活 11(其中 1 個為行為等價〔`DataTypes[...]` 之鍵取自已驗證之 `DT_NAMES`〕,結構層另有同改動之變異被守門殺死),其餘 10 個暴露真缺口而補案:往返測試分不出「跳脫」與「原樣」(→ `unit-jsstr`、`unit-modelfile` S9)、陣列 tabs 與輸出夾為連結無案(→ S10、S11)、`cvFind` 二個縱深防禦訊息於公開入口不可達而只能結構守門;補案後重跑 20/20 殺。自動抽樣另兩組(模型檔組 80 個、建構與訊息組 80 個,只對相對 HEAD 之改動行):存活者分三類處置——補案(`patchIdPk`(現名 `patchPk`)→ `unit-importmodels-name` S5;U+D7FF/U+E000 → `unit-jsstr` T2;`fdModels` 預設 → `unit-ctor-opt` V12;`PRAGMA key` 之 `await` → `unit-pragmakey` S5,以 sqlite3 代替未安裝之 sqlcipher 實跑兩道 PRAGMA 之順序與失敗)、首輪所選測試檔未含既有案(改選測試檔重跑轉殺)、行為等價(逐項附可重跑之證據)。**變異可能使測試把產物寫入版控內之資料夾**(曾使 `genModelsByDB` 之 `directory` 變 `undefined` 而寫入 `models/users.js`):跑變異後必查 `git status`,逐檔還原。
-- 已知缺口/待辦(範圍外,未動):①(已於第 1238 項結案:跳脫規則改由 wsemi `cvJsStr`/`cvJsKey` 擁有,兩套件不再各有一份);②僅大小寫不同之表名於大小寫不分之檔案系統互相覆蓋;③`genModelsByDB` 之 `option.storage` 非字串時 `path.resolve` 同步 `TypeError`(既有);④`can not import model: <cl>, …` 訊息仍回顯 `cl`(既有);⑤未列入清單之手寫型別判斷(`WOrmReladb.mjs` 5 處、`cvFind.mjs` 19 處)以站點數釘住(`unit-typeidioms`)。
+- 已知缺口/待辦(範圍外,未動):①(已於第 1238 項結案:跳脫規則改由 wsemi `cvJsStr`/`cvJsKey` 擁有,兩套件不再各有一份);②僅大小寫不同之表名於大小寫不分之檔案系統互相覆蓋;③(已於 R40 之 9. 結案:`genModelsByDB` 之 `option.storage` 給了而無效者以固定訊息拒絕);④`can not import model: <cl>, …` 訊息仍回顯 `cl`(既有);⑤未列入清單之手寫型別判斷(`WOrmReladb.mjs` 4 處、`cvFind.mjs` 19 處)以站點數釘住(`unit-typeidioms`)。
 - 驗證結果見本檔最末〈最近一次驗證〉。
 
 ### 第 866 項:`'local'` 改經 wsemi `time2msTZ`(2026-12-04;R28;`src/cvFind.mjs`)
@@ -65,6 +66,8 @@
 
 ## 最近一次驗證
 
+- 2026-12-27 決定儲存位置之設定(ob1681 與修正輪 ob1681b;R40;Node 26.15.1、sequelize 6.37.8、sqlite3 6.0.1、wsemi 1.9.128;SQL Server 2022 容器):`npm test` 全套 12694 passing/0 failing/1280 pending,於 `src`、`test` 定稿之後執行。
+- R40 之修前紅(改前 `src` 搭現行測試):上一輪 `unit-storeopt` 360 案中 264 紅;修正輪三檔(`unit-storeopt`、`unit-gendb-loc`、`api-gendb-option`)501 案中 96 紅,其餘為前後皆綠之對照;修正輪之 8 種改回皆有案轉紅。變異檢查(改動行全數):上一輪 105 項殺 104;修正輪 60 項殺 56,補 1 案後再殺 1,存活者皆為等價。新舊對拍(sqlite,有效設定,隨機操作 400 組與 `genModelsByDB` 150 組):回傳值、事件、送出之語句、所寫之檔案 0 處不同。w-orm-mdb 匯入本套件之 11 個單元測試檔以工作樹之 `src` 執行:915 passing/0 failing。
 - 2026-12-27 主控複驗:`src` 改動全數讀過;`STRING.BINARY` 之數字陣列於四種寫入皆存為位元組,照收;sqlite 隨機操作 400 步與參考模型 0 處不符;外審程式除裁定不改者外不再重現.
 - 2026-12-27 修正輪(rb1671b;R39 之 3.、4.、8.–12.;Node 26.15.1、sequelize 6.37.8、tedious 20.6.0、sqlite3 6.0.1、wsemi 1.9.127;SQL Server 2022 容器):`npm test` 全套 12170 passing/0 failing/1280 pending(`npm test --silent -- --no-parallel`),於 `src`、`test` 定稿之後執行.本次改到之測試檔另以未發布之 wsemi 1.9.128 執行:`api-sqlite`、`api-mssql` 之 R25、R35 至 R39 各組 1692 passing,`unit-cvbytes`、`unit-diaglog`、`api-diaglog-wire` 94 passing,`api-dist` 5 passing,皆 0 failing.
 - 修前紅(改前 `src` 搭現行測試):sqlite 共用套組與 `unit-cvbytes` 32 案、mssql 共用套組 20 案、`api-dist` 1 案.逐格依規格判定:sqlite 3,264 格、mssql 2,720 格,0 格不符;有效輸入之 setter 與各 hook 之次數於 120 組與 1.1.105 相同(mssql 之 2,720 格於 cloneRow 最後一次改寫之前所得,該改寫只及於事件所帶之列與同一物件重複出現之列).mssql 之二進位欄單列與批次比對 84 格,6 格不同(R39 已知限制;1.1.105 為 25 格).

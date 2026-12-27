@@ -225,11 +225,11 @@ describe('chkWf: 逐筆檢核寫入數據(主鍵 + 資料), 訊息固定詞彙�
 })
 
 
-describe('建構設定: opt.db、opt.cl、opt.url、opt.storage含孤立代理碼元者建構時throw', function() {
+describe('建構設定: opt.db、opt.cl、opt.url、opt.storage、opt.fdModels含孤立代理碼元者建構時throw', function() {
 
     let base = { url: 'sqlite://:', db: 'worm', cl: 'users', fdModels: './models', storage: './tmp/unit-wellformed.sqlite' }
 
-    for (let name of ['db', 'cl', 'url', 'storage']) {
+    for (let name of ['db', 'cl', 'url', 'storage', 'fdModels']) {
         for (let k of formKeys) {
             let f = forms[k]
             if (f.nul || f.unit) {
@@ -253,17 +253,23 @@ describe('建構設定: opt.db、opt.cl、opt.url、opt.storage含孤立代理�
         assert.throws(() => wo({ ...base, url: 'sqlite://:\uD800' }), (err) => !msgOf(err).includes('\uD800'))
     })
 
-    it('不套用預設值之前的非字串: 非字串之opt.db/opt.cl/opt.url/opt.storage改用預設值, 不throw(既有行為)', function() {
-        assert.doesNotThrow(() => wo({ ...base, db: 1, cl: null, storage: 5 }))
+    it('非字串不轉為字串作良構檢核: 內含孤立代理碼元之包裝物件、陣列與數字皆以給了而無效拒絕(R40), 原因不是孤立代理; null為未給', function() {
+        for (let name of ['db', 'cl', 'url', 'storage', 'fdModels']) {
+            for (let v of [1, Object('a\uD800'), ['a\uD800']]) {
+                assert.throws(() => wo({ ...base, [name]: v }), (err) => msgOf(err) === `invalid opt.${name}: must be a non-empty string`)
+            }
+        }
+        assert.doesNotThrow(() => wo({ ...base, db: null, cl: null, storage: null, fdModels: null }))
     })
 
     it('opt名稱之NUL不屬本規則(不throw本規則之錯誤)', function() {
         assert.doesNotThrow(() => wo({ ...base, db: 'a\u0000b', cl: 'users\u0000' }))
     })
 
-    it('同時多個不合格時依db、cl、url、storage順序回報第一個', function() {
+    it('同時多個不合格時依db、cl、url、storage、fdModels順序回報第一個', function() {
         assert.throws(() => wo({ ...base, cl: 'a\uD800', storage: 'b\uD800' }), (err) => msgOf(err) === 'invalid opt.cl: string contains lone surrogate')
         assert.throws(() => wo({ ...base, db: 'a\uD800', cl: 'b\uD800' }), (err) => msgOf(err) === 'invalid opt.db: string contains lone surrogate')
+        assert.throws(() => wo({ ...base, fdModels: 'a\uD800', storage: 'b\uD800' }), (err) => msgOf(err) === 'invalid opt.storage: string contains lone surrogate')
     })
 
 })
@@ -284,7 +290,7 @@ describe('單一出處與接線站點掃描(盤點指令見R13)', function() {
         }
     })
 
-    it('chkOrmStr、chkOrmData只在cvFind.mjs與WOrmReladb.mjs(opt名稱)接線', function() {
+    it('chkOrmStr、chkOrmData只在cvFind.mjs、WOrmReladb.mjs與chkStoreOpt.mjs(opt名稱)接線', function() {
         let c = src('cvFind.mjs')
         assert.strictEqual(count(c, /import chkOrmStr from 'wsemi\/src\/chkOrmStr\.mjs'/g), 1)
         assert.strictEqual(count(c, /import chkOrmData from 'wsemi\/src\/chkOrmData\.mjs'/g), 1)
@@ -292,7 +298,10 @@ describe('單一出處與接線站點掃描(盤點指令見R13)', function() {
         assert.strictEqual(count(c, /chkOrmData\(/g), 1, 'chkWf')
         let w = src('WOrmReladb.mjs')
         assert.strictEqual(count(w, /import chkOrmStr from 'wsemi\/src\/chkOrmStr\.mjs'/g), 1)
-        assert.strictEqual(count(w, /chkOrmStr\(/g), 4, '建構時opt名稱(迴圈)、sqlite之opt.storage之NUL(R20, 第213項)、opt.url解碼後之帳號與密碼(R36)各一')
+        assert.strictEqual(count(w, /chkOrmStr\(/g), 3, 'sqlite之storage之NUL(chkStorageSqlite, R20, 第213項)、opt.url解碼後之帳號與密碼(R36)各一')
+        assert.strictEqual(count(w, /getLoc\(/g), 9, '建構時opt名稱: db、cl、url、fdModels各一, getStorage(storage)三; genModelsByDB: db、fdModels各一')
+        assert.strictEqual(count(w, /getStorage\(/g), 2, '建構與genModelsByDB各一')
+        assert.strictEqual(count(src('chkStoreOpt.mjs'), /chkOrmStr\(/g), 1, 'getLoc')
         assert.strictEqual(count(w, /chkOrmData/g), 0)
     })
 

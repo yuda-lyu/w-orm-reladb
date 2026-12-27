@@ -1,7 +1,7 @@
 import assert from 'assert/strict'
 import { spawnSync } from 'child_process'
 import Sequelize from 'sequelize'
-import cvBytes, { isBytes, isBinCol, isNoBytesCol } from '../src/cvBytes.mjs'
+import cvBytes, { isBytes, isBinCol, isNoBytesCol, toBuffer } from '../src/cvBytes.mjs'
 import fixWriteSql, { WRITE, BytesErr } from '../src/fixWriteSql.mjs'
 import cloneData, { cloneRow } from '../src/cloneData.mjs'
 
@@ -12,6 +12,7 @@ import cloneData, { cloneRow } from '../src/cloneData.mjs'
 //  R39之10. 產生語句時, 不可存入之欄有位元組值者拋BytesErr而不產生語句, 記其屬性名、值、該列與位置; 不改寫傳入之列. 寫入前只判所給之值即可確定者, 不為判定而建立實例
 //  R39之11. 只及於選項之標記所指之model
 //  R39之12. 複製數據時, 位元組值之內容亦為獨立之複本
+//  R39之13. toBuffer所回傳之Buffer為所給之值所指之範圍, 與其共用記憶體; 數字陣列者為新配置, 每個數字一個位元組
 
 
 let { DataTypes } = Sequelize
@@ -312,6 +313,49 @@ describe('R39 位元組值與欄位型別', function() {
 
     })
 
+
+    describe('toBuffer(R39之13.)', function() {
+
+        //各案回傳[所給之值, 其緩衝區, 所指範圍之起點, 長度]
+        let mk = (Cls, AB = ArrayBuffer) => {
+            let ab = new AB(16)
+            new Uint8Array(ab).set(Array.from({ length: 16 }, (_, k) => k + 1))
+            return Cls === null ? [ab, ab, 0, 16] : [new Cls(ab, 8, 1), ab, 8, Cls.BYTES_PER_ELEMENT ?? 1]
+        }
+        for (let [nm, f] of [
+            ['Buffer', () => {
+                let ab = mk(null)[0]
+                return [Buffer.from(ab, 8, 3), ab, 8, 3]
+            }],
+            ['Uint8Array', () => mk(Uint8Array)],
+            ['Float64Array', () => mk(Float64Array)],
+            ['DataView', () => mk(DataView)],
+            ['ArrayBuffer', () => mk(null)],
+            ['SharedArrayBuffer', () => mk(null, SharedArrayBuffer)],
+            ['Uint8Array of a SharedArrayBuffer', () => mk(Uint8Array, SharedArrayBuffer)],
+        ]) {
+            it(`${nm}: the result covers the range of the value and shares its memory`, function() {
+                let [v, ab, at, n] = f()
+                let r = toBuffer(v)
+                assert.equal(Buffer.isBuffer(r), true)
+                assert.deepEqual([...r], Array.from({ length: n }, (_, k) => at + k + 1))
+                new Uint8Array(ab)[at] = 200
+                assert.equal(r[0], 200)
+                r[0] = 100
+                assert.equal(new Uint8Array(ab)[at], 100)
+            })
+        }
+
+        it('array of numbers: a new Buffer with one byte per number', function() {
+            let v = [1, 256, -1]
+            let r = toBuffer(v)
+            assert.equal(Buffer.isBuffer(r), true)
+            assert.deepEqual([...r], [1, 0, 255])
+            r[0] = 9
+            assert.deepEqual(v, [1, 256, -1])
+        })
+
+    })
 
     describe('fixWriteSql(R39之8.、10.)', function() {
 

@@ -61,6 +61,7 @@
 | R37 | 一批之列、`[{}]`、沒有資料時之選項檢核、同批同主鍵 | `rulebook_write.md` |
 | R38 | 值為 `undefined` 之欄、`save` 之內容相同與欄之取代 | `rulebook_write.md` |
 | R39 | `BLOB` 欄之位元組值與 `null`,文字、數值、日期、布林欄不可存入位元組值,`Blob` 不可存入,數據與事件之位元組為獨立之複本 | `rulebook_write.md` |
+| R40 | 決定儲存位置之設定給了而無效者拒絕(建構與 `genModelsByDB`) | `rulebook_conn.md` |
 
 ## 已知限制(文件化)
 

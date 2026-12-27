@@ -55,3 +55,5 @@
 | 2026-12-27 | 自有套件 | w-package-tools | #49 UMD 產物內嵌之 lodash 因看得到外層之 `exports`、`module` 而改變行為(#47)。可行之改法:打包時使內嵌模組看不到這兩個變數,或於說明註明;影響全部以其產生 UMD 而內嵌 `cloneDeep` 之套件 | 同 #47 |
 | 2026-12-27 | 自有套件 | w-orm-postgresql | #50 呼叫資料之複製(`cloneInput`)與 `select` 快取之存取(`_cache`)仍為 `cloneDeep`,經 dist 使用者與原值共用 `Buffer` 之記憶體:呼叫後立即改動原 `Buffer`,存入改動後之內容(1.0.110 之 dist 實測)。事件之複本已改;此兩處未改,待裁示 | w-orm-postgresql `src/WOrmPostgresql.mjs` 之 `cloneInput`、`_cache` |
 | 2026-12-27 | 全域技能 | role-coder-for-test、role-coder-for-validate 之 `references/對拍工具.md` | #51 建議補兩條:①有效輸入之新舊對拍除存入內容、回傳、事件外,另計使用端回呼(setter、hook、驗證函數)之次數與次序;②涉及 `Buffer` 或外部複製函數之改動,須以打包後之 dist 實跑一次,`src` 全綠看不出 | 本輪 setter 多執行一次由外審以計數發現;dist 之 `cloneDeep` 共用記憶體見 #47 |
+| 2026-12-27 | 自有套件(統一規格 T14) | 已處理(R40 之 8.;T14 已註明此例外) | #52 Windows 上 sqlite 開檔時去除檔名之結尾空白,`k` 與 `k ` 為同一檔;`opt.storage` 之最末段以半形空白結尾者改為拒絕,資料夾名之結尾空白照收 | `src/WOrmReladb.mjs` `chkFileName`;`test/unit-storeopt.test.mjs` 規則 8 |
+| 2026-12-27 | 本套件 | 已處理(R40 之 9.;R30 RD5) | #53 `genModelsByDB` 之 `option.db`、`option.fdModels`、`option.storage` 給了而無效者改為拒絕,不沿用建構時之值 | `src/WOrmReladb.mjs` `genModelsByDB`;`test/unit-gendb-loc.test.mjs` |

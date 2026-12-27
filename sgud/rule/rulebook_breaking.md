@@ -260,3 +260,20 @@
 | 以打包後之 dist 使用:呼叫後立即改動所給之 `Buffer`,或於 `save` 之 `error`、`change` 事件內改動 | 存入改動後之內容(事件者影響同批其後之各筆) → 存入所給之內容(R39 之 12.) |
 
 不變:非位元組值之存入內容、`BLOB` 欄之位元組值、`Blob` 之訊息、各函數回傳之形狀、事件之名稱與次數。
+
+## 破壞性變更紀錄(2026-12-27;適用於 1.1.106 之後之版本;R40;統一規格 T14)
+
+| 站點與輸入 | 改前 → 改後 |
+|---|---|
+| 建構:`opt.url`、`opt.db`、`opt.cl`、`opt.storage`、`opt.fdModels` 給了而不是有內容之字串(空字串、數字、包裝物件等) | 忽略而用預設 → 拋 `invalid opt.<鍵>: must be a non-empty string` |
+| 建構:`opt` 為字串、數字等原始值 | 原生 `TypeError` → `invalid opt: must be an object` |
+| 建構:`opt` 為陣列、函數、`Map`、`Date` 等 | 照收而全部用預設 → `invalid opt: must be an object` |
+| 建構:`opt` 為 `null` | 原生 `TypeError` → 視為未給,全部用預設 |
+| 建構:`opt.storage`(`file:` 開頭者除外)、`opt.fdModels` 之任一段以點結尾 | 照收(Windows 上與去除該點之名稱為同一處) → `invalid opt.<鍵>: must not end with a dot` |
+| 建構:`opt.storage`(`file:` 開頭者除外)之最末段以半形空白結尾 | 照收(Windows 上 sqlite 與去除該空白之名稱為同一檔) → `invalid opt.storage: must not end with a space` |
+| 建構:`opt.fdModels` 含孤立代理字元 | 照收 → `invalid opt.fdModels: string contains lone surrogate` |
+| `genModelsByDB`:`option.db`、`option.fdModels` 給了而不是有內容之字串 | 沿用建構時之值 → 同步拋 `invalid option.<鍵>: must be a non-empty string` |
+| `genModelsByDB`:`option.storage` 給了而不是有內容之字串 | 空字串為工作目錄、其他值為 `path.resolve` 之 `TypeError` → 同上一列;明給 `undefined`、`null` 者原亦為 `TypeError`,改為未給而取 `./worm.db` |
+| `genModelsByDB`:上述三鍵為建構之同名鍵所拒之名稱(以點、空白結尾,孤立代理;方言為 sqlite 時之 NUL、`':memory:'`) | 照收 → 同步拋出同一訊息,前綴為 `invalid option.<鍵>: ` |
+
+不變:有效設定下之一切結果與送出之語句、其他鍵之處置、`opt.url` 解析失敗之各訊息、`':memory:'` 與 `file:` 之處置。

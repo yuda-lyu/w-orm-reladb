@@ -107,7 +107,7 @@
 
 ## R20 sqlite 之 opt.storage:含 NUL 與恰為 `:memory:` 者於建構時拒收(第 213 項,2026-10-31;來源:第 210 項報告 §12 之範圍外發現;主控依專案原則 3〔衝突或歧義時收嚴〕裁定;任務書 `主控任務夾 20261031112322`)
 
-- **規則**:①sqlite 之 `opt.storage` 含 NUL(`\u0000`)→ 建構時 throw `Error('invalid opt.storage: string contains NUL')`;②sqlite 之 `opt.storage` **恰為** `':memory:'`(嚴格相等;判斷用呼叫端原值 `storageRaw`,先於 `path.resolve`)→ 建構時 throw `Error('invalid opt.storage: must be a file path, an in-memory database is not supported')`;③訊息為固定詞彙、不回顯值(dspec 輸入參數之檢測機制 V19、V20),與 R13 之 `invalid opt.<名>: <原因>` 同形(NUL 之原因取 wsemi `chkOrmStr` 之 `string contains NUL`,單一擁有者);④僅 sqlite(含 `useEncryption`)檢查;mssql、mysql、mariadb、postgres 不檢(`opt.storage` 只供 sqlite 使用);⑤順序:R13 之孤立代理碼元迴圈(db、cl、url、storage)先於本規則,url 之 dialect 無效者先報 url 之錯(未知 dialect 非 sqlite);⑥拒收時不改動呼叫端之 `opt.storage`(`path.resolve(opt.storage)` 移到判斷之後)、不觸碰檔案系統;⑦**只拒「含 NUL」與「恰為 `:memory:`」**:`./:memory:`、`x:memory:`、`:MEMORY:`、含前後空白者、`file::memory:` 為一般檔名,不拒(明確寫成路徑者即路徑,不屬哨兵值之誤用)。
+- **規則**:①sqlite 之 `opt.storage` 含 NUL(`\u0000`)→ 建構時 throw `Error('invalid opt.storage: string contains NUL')`;②sqlite 之 `opt.storage` **恰為** `':memory:'`(嚴格相等;判斷用呼叫端原值 `storageRaw`,先於 `path.resolve`)→ 建構時 throw `Error('invalid opt.storage: must be a file path, an in-memory database is not supported')`;③訊息為固定詞彙、不回顯值(dspec 輸入參數之檢測機制 V19、V20),與 R13 之 `invalid opt.<名>: <原因>` 同形(NUL 之原因取 wsemi `chkOrmStr` 之 `string contains NUL`,單一擁有者);④僅 sqlite(含 `useEncryption`)檢查;mssql、mysql、mariadb、postgres 不檢(`opt.storage` 只供 sqlite 使用;給了而不是有內容之字串者與以點結尾者不分方言皆拒絕,見 R40);⑤順序:R13 之孤立代理碼元迴圈(db、cl、url、storage)先於本規則,url 之 dialect 無效者先報 url 之錯(未知 dialect 非 sqlite);⑥拒收時不改動呼叫端之 `opt.storage`(`path.resolve(opt.storage)` 移到判斷之後)、不觸碰檔案系統;⑦**只拒「含 NUL」與「恰為 `:memory:`」**:`./:memory:`、`x:memory:`、`:MEMORY:`、含前後空白者、`file::memory:` 為一般檔名,不拒(明確寫成路徑者即路徑,不屬哨兵值之誤用)。
 - **成因**:①sqlite3 於 NUL 截斷檔名,`a\0b.sqlite` 與 `a\0c.sqlite` 指向同一檔 `a`(別名,與 R13 之孤立代理碼元同型);②`opt.storage` 經 `path.resolve`,`:memory:` 於本套件從來不是記憶體資料庫(POSIX 為 cwd 下名為 `:memory:` 之檔、win32 為非法路徑),且各函數每次 `init` 加 `close`,記憶體庫無法跨呼叫保留,語意上不可行。
 - **屬實證據(修前,2026-10-31)**:`tmp/reladb/probe-storage.mjs`(結案時隨 `./tmp/` 清除,結果記於報告):①`a\0b.sqlite`、`a\0c.sqlite` 兩實例建構皆成功,經前者 `createStorage` + `insert({ id: 'x1' })`,後者 `select()` 讀得該列;工作夾內只有名為 `a` 之檔。②`path.posix.resolve('/cwd', ':memory:')` → `/cwd/:memory:`、`path.win32.resolve('C:\\cwd', ':memory:')` → `C:\cwd\:memory:`;win32 於 cwd 下建構成功、`createStorage` reject(診斷輸出 `errCode:'SQLITE_CANTOPEN'`)、工作夾無檔;**POSIX 之實際建檔未在本機實跑**(本機 win32,依 `path.posix.resolve` 之結果推得,標 INCONCLUSIVE;拒收判斷為純字串比對,與平台無關,修後兩平台行為一致)。
 - **輸入空間表**(軸 A 形態 × 軸 B 方言與設定 × 軸 C 先後與副作用;格內為「應然:證據」):
@@ -116,7 +116,7 @@
   |---|---|---|
   | NUL 於中間、結尾、開頭、僅 NUL、兩處、目錄之後、絕對路徑、副檔名之後、與 emoji 並存(9 形態) | sqlite:throw `…string contains NUL`(`unit-storage` R20-1);useEncryption 之 sqlite 同(R20-3) | 互為別名之兩名(a\0b、a\0c)皆拒(R20-1);api:10 函數 × 1 形態皆 reject 為固定詞彙且不建上層資料夾(`api-sqlite-open` `nul` 10 + R20-9 10) |
   | 恰為 `:memory:` | sqlite:throw `…not supported`(R20-2);不論 `logDetail`/`funLog`/`useStable`/`autoGenPk`/`logging`(R20-2);useEncryption 同(R20-3) | api:10 函數皆 reject 為固定詞彙、cwd 仍空(`memory` 10 + R20-9 10;POSIX 才有「不建檔」之鑑別力) |
-  | 邊界(不拒):預設、`a.sqlite`、相對、絕對、`:memory:x`、`x:memory:`、`:MEMORY:`、前後空白、`./:memory:`、`:memory:/a.sqlite`、`file::memory:`、空字串與非字串〔改用預設〕、U+FFFD、emoji、CJK、無副檔名、字面反斜線加 0(19 形態) | sqlite:不 throw(R20-4);合格實例具完整 API | 正常檔之對照組仍全 resolve(`api-sqlite-open` `normalFile`、`parentCreatable` 各 10) |
+  | 邊界(不拒):預設、`a.sqlite`、相對、絕對、`:memory:x`、`x:memory:`、`:MEMORY:`、前後空白、`./:memory:`、`:memory:/a.sqlite`、`file::memory:`、U+FFFD、emoji、CJK、無副檔名、字面反斜線加 0(19 形態) | sqlite:不 throw(R20-4);合格實例具完整 API | 正常檔之對照組仍全 resolve(`api-sqlite-open` `normalFile`、`parentCreatable` 各 10) |
   | 他方言(mssql、mysql、mariadb、postgres)× {NUL、`:memory:`}(8 格) | 不 throw(R20-5) | — |
   | 與 R13 並存 | 孤立代理 + NUL 同在 → 回報孤立代理;db、cl 之孤立代理先於 storage;dialect 無效先報 url(R20-6) | 拒收不改 `opt.storage`、不建任何檔案資料夾(R20-7) |
 
@@ -168,3 +168,24 @@
 - **盤點**:`rg -n "decodeURIComponent\(" src/` → 2 處(帳號、密碼,同一 `try` 內);`rg -n "credRaw" src/` → 程式碼 2 處(取原樣、`cfg.secrets`);`rg -n "opt\.url" src/WOrmReladb.mjs` 之讀取站點只在建構段。`rg -n "isCut" src/` → 2 處(取值、檢核)。判準:新增由網址取得之帳密用途者,一律用解碼後之變數,不再自 `opt.url` 切取。
 - **測試**:`test/unit-urlcred.test.mjs`(五種方言解碼後交給 sequelize 之值〔於 `Sequelize` 建構之初取得,不需驅動〕、加密 sqlite 之 `PRAGMA key`、兩種形式之遮罩、`genModelsByDB` 不解碼、設定密鑰失敗時關閉連線、九個函數各於持有實例與進行中之交易時失敗、`init()` 失敗與另一次呼叫同時進行、兩次 `init()` 同時失敗;加密 sqlite 而 `storage` 開不了時九個函數皆 reject 而不停住、model 檔不存在時八個函數自行開啟之連線皆已關閉;不連網)、`test/unit-urlerr.test.mjs` S3(四種非 sqlite 方言與加密 sqlite 之 `@` 個數與另一個 `://`、無法解碼、NUL;訊息不含帳密)、`test/api-urlcred-real.mjs`(經 `api-mssql.test.mjs`,真實伺服器以含特殊字元之帳密登入成功、密碼錯誤而兩種形式皆不外帶)。
 - **已知限制**:加密 sqlite 之案以未加密之驅動代替 `@journeyapps/sqlcipher`(預設不安裝),驗所送出之 `PRAGMA key` 敘述,未以真加密檔驗證。
+
+## R40 決定儲存位置之設定給了而無效者拒絕,不改用預設(建構與 `genModelsByDB`;2026-12-27;統一規格 T14)
+
+- **狀態**:已套(2026-12-27,ob1681 與修正輪 ob1681b,第 1681 項;晚於 1.1.106)。
+- **成因**:`opt.url`、`opt.db`、`opt.cl`、`opt.storage`、`opt.fdModels` 給了而不是有內容之字串(數字、`URL` 物件、設成空字串之環境變數)時,原忽略而用預設,資料寫進預設之資料庫或 `./worm.db` 而沒有任何提示。
+- **規則**:
+  1. **未給**:`opt` 與五鍵為 `undefined`、`null` 者取預設。
+  2. **五鍵無效**:給了而不是有內容之字串者拋 `invalid opt.<鍵>: must be a non-empty string`,不論方言是否用到該鍵。只有空白之字串照收。
+  3. **`opt` 無效**:給了而不是物件者拋 `invalid opt: must be an object`。類別實例、無原型物件、模組命名空間、自訂標籤之物件與 `Proxy` 照收,繼承之鍵照讀;陣列、函數、`Map`、`Date`、包裝物件等內建型別不收。
+  4. **時機與訊息**:建構時同步拋 `Error`,先於建立 `Sequelize`、任何連線與任何檔案;固定詞彙,不回顯輸入值。不可讀者(R23)、孤立代理(R13)、`opt.url` 解析失敗(R17-6)之訊息不變。
+  5. **次序**:不可讀者於讀取各鍵時先報;其後依 db、cl、url、storage、fdModels 之序檢核本規則與孤立代理;再後為 `opt.url` 之解析與 R20。
+  6. **每鍵只讀一次**:`pickLoc` 讀得之原值即檢核之值與使用之值(R30 V11)。
+  7. **以點結尾之名稱**:`opt.storage`、`opt.fdModels` 之任一段(以 `/` 與 `\` 分段)以點結尾者拋 `invalid opt.<鍵>: must not end with a dot`,全平台一律;段落為 `.`、`..` 者照收。`opt.url`、`opt.db`、`opt.cl` 不組成路徑,不套。
+  8. **以空白結尾之檔名**:`opt.storage` 之最末段以半形空白結尾者拋 `invalid opt.storage: must not end with a space`,全平台、各方言一律——Windows 上 sqlite 開檔時去除檔名之結尾空白,`k` 與 `k ` 為同一檔。最末段依 Windows 之路徑規則取(`path.win32.resolve`),`k /`、`k /.` 亦屬之。資料夾之名稱以空白結尾者(`a /k`)為另一處,照收;`opt.fdModels` 只為資料夾,不套。與規則 7 皆不合者報規則 7。
+  9. **`genModelsByDB(option)` 之 `option.db`、`option.fdModels`、`option.storage`**:`undefined`、`null` 為未給,依序取建構時之 `opt.db`、`opt.fdModels` 與 `./worm.db`(R30 RD5);給了者之檢核與建構之同名鍵同一份(規則 2、7、8、10 與孤立代理;`option.dialect` 為 `sqlite` 時另有 R20),訊息以 `invalid option.<鍵>: ` 開頭。同步拋出(與該函數 `option` 不可讀者之通道相同),先於任何連線與建立資料夾,依 db、fdModels、storage 之序。
+  10. **`file:` 開頭之 `opt.storage` 不套規則 7、8**,仍如原來經 `path.resolve`;`':memory:'` 之處置不變(R20)。
+  11. **不適用**:`modelType`、`pk`、`autoGenPk`、`useStable`、`useEncryption`、`logging`、`logDetail`、`funLog`,可讀而型別不符者仍忽略並用預設。
+- **單一擁有者**:`src/chkStoreOpt.mjs` 之 `chkOpt`、`getLoc`,與測試案例表 `test/tools/storeOptCases.mjs` 於 w-orm-lmdb、w-orm-level、w-orm-lowdb、w-orm-mongodb、w-orm-postgresql、w-orm-reladb 檔名與內容相同,改其一須各套件同步。不套規則 7 者由呼叫端以 `getLoc` 之第 4 引數(`noPath`)指定,不改共用檔。規則 8 為本套件所獨有,於 `src/WOrmReladb.mjs` 之 `chkFileName` 判定,`getStorage` 為 `storage` 之唯一入口(建構與 `genModelsByDB` 共用),R20 之判定在 `chkStorageSqlite`。
+- **盤點**:`rg -n "chkOpt\(|getLoc\(" src/WOrmReladb.mjs`(`chkOpt(` 1 處,先於各鍵之讀取;`getLoc(` 9 處:`getStorage` 內 3、建構 4、`genModelsByDB` 2);`rg -n "getStorage\(|chkStorageSqlite\(" src/WOrmReladb.mjs`(呼叫各 2 處:建構與 `genModelsByDB`);共用之二檔與他套件以 `sha1sum` 比對相同。
+- **測試**:`test/unit-storeopt.test.mjs`(383 案,mssql 與 sqlite 各一輪:五鍵 × 無效值 15 種、`opt` 35 種、未給、照收之 `opt` 形式、名稱 24 種、`file:` 開頭者、`':memory:'`、每鍵讀取次數、多鍵次序;每一拒絕案同時斷言沒有建立 `Sequelize`、沒有連線、沒有建出檔案;檔名與資料夾名之結尾空白、`file:` 開頭而含孤立代理字元者)、`test/unit-gendb-loc.test.mjs`(106 案:規則 9 之三鍵 × 無效值、未給、照收者、次序、拒絕時沒有連線與資料夾);`unit-ctor-opt`、`unit-readable`、`unit-wellformed`、`unit-storage` 之相關案依本規則改寫。
+- **已知限制**(不檢;①②載於 README):①Windows 上只有大小寫不同之 `opt.storage` 為同一檔。②SQL Server 比對資料庫名稱時不計結尾空白,`ab` 與 `ab ` 為同一資料庫。③`file:` 開頭之 `opt.storage` 於 Windows 上寫入名為 `file` 之檔之替代資料流,不同名稱仍可能為同一處。
