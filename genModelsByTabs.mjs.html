@@ -29,7 +29,7 @@
 <nav >
     
     
-    <h2><a href="index.html">Home</a></h2><h3>Classes</h3><ul><li><a href="WOrmReladb.html">WOrmReladb</a><ul class='methods'><li data-type='method'><a href="WOrmReladb.html#.closeSequelize">closeSequelize</a></li><li data-type='method'><a href="WOrmReladb.html#.createStorage">createStorage</a></li><li data-type='method'><a href="WOrmReladb.html#.del">del</a></li><li data-type='method'><a href="WOrmReladb.html#.delAll">delAll</a></li><li data-type='method'><a href="WOrmReladb.html#.genModelsByDB">genModelsByDB</a></li><li data-type='method'><a href="WOrmReladb.html#.genModelsByTabs">genModelsByTabs</a></li><li data-type='method'><a href="WOrmReladb.html#.genTransaction">genTransaction</a></li><li data-type='method'><a href="WOrmReladb.html#.initSequelize">initSequelize</a></li><li data-type='method'><a href="WOrmReladb.html#.insert">insert</a></li><li data-type='method'><a href="WOrmReladb.html#.insertBulk">insertBulk</a></li><li data-type='method'><a href="WOrmReladb.html#.save">save</a></li><li data-type='method'><a href="WOrmReladb.html#.select">select</a></li><li data-type='method'><a href="WOrmReladb.html#.selectByPk">selectByPk</a></li></ul></li></ul><h3>Global</h3><ul><li><a href="global.html#chkPkWf">chkPkWf</a></li><li><a href="global.html#chkWf">chkWf</a></li><li><a href="global.html#cvFind">cvFind</a></li><li><a href="global.html#genDateChecker">genDateChecker</a></li><li><a href="global.html#genModelsByTabs">genModelsByTabs</a></li><li><a href="global.html#getColKind">getColKind</a></li><li><a href="global.html#getColScale">getColScale</a></li><li><a href="global.html#importModels">importModels</a></li><li><a href="global.html#inDateRange">inDateRange</a></li><li><a href="global.html#isKindOk">isKindOk</a></li><li><a href="global.html#normPk">normPk</a></li><li><a href="global.html#toFloating">toFloating</a></li></ul>
+    <h2><a href="index.html">Home</a></h2><h3>Classes</h3><ul><li><a href="WOrmReladb.html">WOrmReladb</a><ul class='methods'><li data-type='method'><a href="WOrmReladb.html#.createStorage">createStorage</a></li><li data-type='method'><a href="WOrmReladb.html#.del">del</a></li><li data-type='method'><a href="WOrmReladb.html#.delAll">delAll</a></li><li data-type='method'><a href="WOrmReladb.html#.genModelsByDB">genModelsByDB</a></li><li data-type='method'><a href="WOrmReladb.html#.genModelsByTabs">genModelsByTabs</a></li><li data-type='method'><a href="WOrmReladb.html#.genTransaction">genTransaction</a></li><li data-type='method'><a href="WOrmReladb.html#.initSequelize">initSequelize</a></li><li data-type='method'><a href="WOrmReladb.html#.insert">insert</a></li><li data-type='method'><a href="WOrmReladb.html#.insertBulk">insertBulk</a></li><li data-type='method'><a href="WOrmReladb.html#.save">save</a></li><li data-type='method'><a href="WOrmReladb.html#.select">select</a></li><li data-type='method'><a href="WOrmReladb.html#.selectByPk">selectByPk</a></li></ul></li></ul><h3>Global</h3><ul><li><a href="global.html#chkPkWf">chkPkWf</a></li><li><a href="global.html#chkWf">chkWf</a></li><li><a href="global.html#cvFind">cvFind</a></li><li><a href="global.html#genDateChecker">genDateChecker</a></li><li><a href="global.html#genModelsByTabs">genModelsByTabs</a></li><li><a href="global.html#getColKind">getColKind</a></li><li><a href="global.html#getColScale">getColScale</a></li><li><a href="global.html#importModels">importModels</a></li><li><a href="global.html#inDateRange">inDateRange</a></li><li><a href="global.html#isKindOk">isKindOk</a></li><li><a href="global.html#normPk">normPk</a></li><li><a href="global.html#toFloating">toFloating</a></li></ul>
     
 </nav>
 
@@ -61,6 +61,7 @@ import cvJsStr from 'wsemi/src/cvJsStr.mjs'
 import getDiag from 'wsemi/src/getDiag.mjs'
 import json5Text from './json5Text.mjs'
 import isModelFileName from './isModelFileName.mjs'
+import { getLoc } from './chkStoreOpt.mjs'
 
 
 //第1204項(rd1204, rulebook R29): 寫入模型檔之外來文字(表名、欄名、型別名)是資料, 不可信也不保證只含英數;
@@ -80,7 +81,7 @@ const MSG_FD = 'invalid fd: can not create the folder'
 const MSG_WRITE = 'can not write model file'
 
 
-//assertReadable, 呼叫端給的值經判斷函數(isestr、iseobj)判為無效後之可讀性探針(第557項, R23): 值不可讀(讀取即拋錯, 經wsemi之chkReadable判定)者同步throw固定詞彙invalid &lt;名稱>: must be a readable value
+//assertReadable, 呼叫端給的值經判斷函數(iseobj)判為無效後之可讀性探針(第557項, R23): 值不可讀(讀取即拋錯, 經wsemi之chkReadable判定)者同步throw固定詞彙invalid &lt;名稱>: must be a readable value
 //(本函數無整批reject通道, 其錯誤皆為同步拋出, 如fsCreateFolder失敗), 不被當成型別不符而改用預設或當成型別字串寫入models檔; 可讀而型別不符者回傳(照既有行為); 探針只置於判斷函數回false之後, 有效輸入不多讀
 //opt.ownKeys為true者(iseobj之判定: for...in讀取自有鍵與原型鏈, 陷阱拋錯者iseobj回false)多探自有鍵
 let assertReadable = (v, name, o = {}) => {
@@ -218,10 +219,12 @@ function getJsModel(name, fields) {
  * 全部模型檔之內容先組好再寫出：建立資料夾失敗同步throw invalid fd: can not create the folder(不寫任何檔)；某檔寫出失敗則先經diag記錄(save file catch)，再同步throw can not write model file (file 第幾個 of 共幾個, 其前已寫出幾個)，
  * 已寫出者不回復、其後之表不寫(前版只記錄而繼續，呼叫端無從得知)；訊息不含路徑與系統錯誤原文
  *
+ * fd為undefined或null者為未給而用預設；給了而不是有內容之字串(空字串、數字、物件等)、含孤立代理字元、任一段以點結尾者，於建立資料夾之前同步throw固定詞彙invalid fd: must be a non-empty string、string contains lone surrogate、must not end with a dot(R46)
+ *
  * fd、tabs、tabs內之欄位型別與opt不可讀(已撤銷之Proxy、Symbol.toStringTag或ownKeys陷阱拋錯之物件，或成員為存取器而拋錯者)時，於建立資料夾與寫出任何檔案之前同步throw固定詞彙invalid fd、invalid tabs、invalid opt、invalid opt.type: must be a readable value(不含原例外文字；第557項, R23)，
  * 不被當成未給而寫入預設資料夾，亦不把不可讀之值當型別字串寫入models檔；可讀而型別不符者照既有行為
  *
- * @param {String} [fd='./models'] 輸入models儲存的資料夾名稱字串，預設'./models'
+ * @param {String} [fd='./models'] 輸入models儲存的資料夾名稱字串，未給(undefined、null)者為預設'./models'，給了而無效者同步throw
  * @param {Object} [tabs={}] 輸入各資料表物件，預設{}
  * @param {Object} [opt={}] 輸入設定物件，預設{}
  * @param {String} [opt.type='js'] 輸入資料表類型字串，可有'js'、'json'，預設'js'
@@ -239,10 +242,12 @@ function genModelsByTabs(fd, tabs, opt = {}, diag) {
     // console.log('tabs', tabs)
     // console.log('opt', opt)
 
-    //fd, 不可讀者(R23)同步throw invalid fd, 不被當成未給而寫入預設資料夾
-    if (!isestr(fd)) {
-        assertReadable(fd, 'fd')
-        fd = './models'
+    //fd, 未給者(undefined、null)為預設; 給了而不是有內容之字串、不可讀、含孤立代理字元或任一段以點結尾者同步throw invalid fd(R46), 不改用預設而寫入沒有人指定之資料夾; 檢核與建構之opt.fdModels同一份, 其訊息以opt.開頭
+    try {
+        fd = getLoc('fd', fd, './models')
+    }
+    catch (err) {
+        throw new Error(`invalid ${err.message.slice('invalid opt.'.length)}`)
     }
 
     //tabs, 判斷函數判為無效(含空物件)後分辨不可讀(R23): 不可讀者同步throw invalid tabs, 不被當成空而靜默不產生任何檔案
@@ -342,7 +347,7 @@ export default genModelsByTabs
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Mon Dec 28 2026 07:46:59 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Tue Dec 29 2026 11:57:17 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>
