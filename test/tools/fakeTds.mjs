@@ -5,6 +5,7 @@ import net from 'net'
 //  - 以PRELOGIN回應之ENCRYPTION選項宣告伺服器之加密能力: NOT_SUP(不支援)、OFF(不加密)、或省略該選項
 //  - 記錄收到之TDS封包類型; 收到LOGIN7(0x10, 內含帳密)即記下並斷線: 驅動於伺服器不協商加密時若仍送出LOGIN7, 即以明文(未經TLS)送出帳密
 //  - 不實作TLS與登入之後之任何流程: 其後任何連線都不會成功, 故不會有數據往來
+//  - 可改為以登入失敗(18456)回應LOGIN7而不斷線, 供驗證「伺服器回錯誤而不關線」時驅動是否自行關閉連線(rulebook R47)
 
 
 export let TDS = { RESPONSE: 0x04, LOGIN7: 0x10, PRELOGIN: 0x12 }
@@ -45,6 +46,22 @@ export let obfuscatePassword = (pw) => {
 }
 
 
+//genLoginError, 產生登入失敗回應之完整TDS封包: ERROR(0xAA, 錯誤碼18456)與DONE(0xFD)兩個標記
+export let genLoginError = () => {
+    let u16 = (n) => Buffer.from([n & 0xff, n >> 8])
+    let msg = 'Login failed.'
+    let data = Buffer.concat([
+        Buffer.from([0x14, 0x48, 0, 0, 1, 14]), //number 18456, state, class
+        u16(msg.length), Buffer.from(msg, 'utf16le'),
+        Buffer.from([0, 0, 1, 0, 0, 0]), //server name, proc name, line number
+    ])
+    let body = Buffer.concat([Buffer.from([0xaa]), u16(data.length), data, Buffer.from([0xfd, 2, 0, 0, 0]), Buffer.alloc(8, 0)])
+    let hd = Buffer.from([TDS.RESPONSE, 0x01, 0, 0, 0, 0, 1, 0])
+    hd.writeUInt16BE(8 + body.length, 2)
+    return Buffer.concat([hd, body])
+}
+
+
 //closeServer, 斷開所有連線並關閉伺服器
 let closeServer = (srv, socks) => new Promise((resolve) => {
     for (let s of socks) {
@@ -59,9 +76,10 @@ let closeServer = (srv, socks) => new Promise((resolve) => {
  *
  * @param {Object} opt 輸入設定物件
  * @param {Number|null} opt.enc 輸入PRELOGIN回應之ENCRYPTION值(ENC之值), null者省略該選項
- * @returns {Promise} 回傳Promise, resolve { port, seen, close }; seen為 { types: 依序收到之TDS封包類型, bytes: 收到之全部位元組, login7: 是否收到LOGIN7, conns: 連線數 }
+ * @param {Boolean} [opt.keepOnLogin=false] 輸入收到LOGIN7時是否以登入失敗回應而不斷線, 預設false(斷線)
+ * @returns {Promise} 回傳Promise, resolve { port, seen, close, nOpen }; nOpen為回傳目前開啟中連線數之函數; seen為 { types: 依序收到之TDS封包類型, bytes: 收到之全部位元組, login7: 是否收到LOGIN7, conns: 連線數 }
  */
-export let startFakeTds = ({ enc }) => {
+export let startFakeTds = ({ enc, keepOnLogin = false }) => {
     return new Promise((resolve, reject) => {
         let seen = { types: [], bytes: Buffer.alloc(0), login7: false, conns: 0 }
         let socks = new Set()
@@ -87,6 +105,10 @@ export let startFakeTds = ({ enc }) => {
                     }
                     else if (type === TDS.LOGIN7) {
                         seen.login7 = true
+                        if (keepOnLogin) {
+                            sock.write(genLoginError())
+                            continue
+                        }
                         sock.destroy() //登入之後之流程不實作: 斷線, 令驅動即時失敗而非等逾時
                         return
                     }
@@ -99,6 +121,7 @@ export let startFakeTds = ({ enc }) => {
                 port: srv.address().port,
                 seen,
                 close: () => closeServer(srv, socks),
+                nOpen: () => socks.size,
             })
         })
     })

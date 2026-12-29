@@ -1949,7 +1949,7 @@ let opt = {
 - Letters and digits stay as they are. `%`, `:` and `@` have to be encoded (`%25`, `%3A`, `%40`); other characters (`/`, `?`, `#`, `+`, a space, non-ASCII text) may be encoded.
 - The only `@` in the url is the one in front of the host, and the only `://` is the one after the database type. An encrypted sqlite url (`opt.useEncryption`) has no host and therefore no `@`: `sqlite://<user>:<password>`. The key of the file is `<user>:<password>` after decoding.
 - A user name or a password that cannot be decoded, or that contains a `NUL` character after decoding, an `@` too many or too few, and a second `://` make the constructor throw `invalid username or password in opt.url`. The message does not show the values.
-- The host and the port are not decoded. A sqlite url without `opt.useEncryption` uses no user name and no password; both are neither checked nor decoded.
+- The host and the port are not decoded. A sqlite url without `opt.useEncryption` uses no user name and no password: what follows `sqlite://` is neither checked nor decoded, and `sqlite://` alone is enough.
 - `option.username` and `option.password` of `genModelsByDB` are not part of a url: give the plain values, they are **not** decoded.
 
 ### `insert` with `option.returnList`
@@ -2037,7 +2037,10 @@ What to know about these transactions:
 | `[row, row]`: the same object twice, without a primary key | two rows, each with a key of its own; with `opt.autoGenPk: false` the call rejects. Your object is not changed | each item reports `ok: 0` |
 | `[{}]` | one row without a primary key: a key is generated and the row is written; with `opt.autoGenPk: false` the call rejects | the row reports `ok: 0` |
 | two rows with the same primary key | `insert` writes the first and skips the others, `insertBulk` rejects, `save` applies them in order, so the last value given for a field wins | the first deletes the row, the others report `nDeleted: 0` and `ok: 1` |
-| `{}`, `[]`, `null`, a string, a number | no data: the empty result | `[]` |
+| an item that is not an object: `null`, a number, a string, an array, a `Date`, a `Map` | the call rejects before anything is written, with `invalid data[<index>]: must be an object` (the first such item); the `error` event is emitted once, whatever `opt.autoGenPk` is | that item reports `ok: 0` |
+| `{}`, `[]`, `[null]`, `null`, a string, a number | no data: the empty result | `[]` |
+
+A row is an object with own fields; instances of a class and objects without a prototype are rows, too. Only `Array.isArray` decides whether `data` is an array. Only own, enumerable fields are checked and stored; an accessor on the prototype is not called (`constructor` and `Symbol.toStringTag` of an object inside a row are the exception: they are read while it is copied).
 
 A call without data still checks its options, in the same way as a call with data: an `option` that cannot be read, an instance that is closed, and a transaction that has ended or is not a transaction reject, and the `error` event is emitted once. When the options are fine, the empty result is returned and no connection is made.
 
@@ -2058,7 +2061,7 @@ A call without data still checks its options, in the same way as a call with dat
 When the stored value cannot be told from what the driver returns, `save` writes and reports `nModified: 1`, although the content stays the same:
 
 - `DECIMAL` values with more than 15 significant digits, and on sqlite `BIGINT` values beyond the safe integers of JavaScript: they are read back as rounded numbers.
-- a number outside 9 integer digits and 5 decimals in a text column.
+- a number in a text column that has more than 9 integer digits, 5 decimals or 13 digits in all, or that is below 0.0001 and not 0: sqlite may write it in another form (`0.00001` becomes `1.0e-05`).
 - a value that the database itself changes in a way the model does not show: a trigger, a hook such as `beforeUpdate`, a column whose real type differs from the model.
 - on `postgres`, `mysql` and `mariadb` (not tested), values that are read back in another form than they were sent.
 
@@ -2077,13 +2080,28 @@ When the stored value cannot be told from what the driver returns, `save` writes
 
 **A `Blob` or a `File` cannot be stored**, because its content can only be read asynchronously: `insert` and `insertBulk` reject as a whole, and in `save` that row reports `ok: 0`, with `invalid data: a Blob can not be stored at [data[<index>].<field>]`. Give its bytes instead: `Buffer.from(await blob.arrayBuffer())`. A `VIRTUAL` field, a key that is not in the model, and a field whose setter turns the `Blob` into something else are not affected.
 
-**What you give is copied, with the content of every `Buffer`.** You may change or clear a `Buffer` as soon as the function has returned its promise. The rows that `save` and `del` hand to the `error` and `change` events while they work are copies too, so a listener that changes them does not change what is stored.
+**What you give is copied at the moment of the call, with the content of every `Buffer`.** This holds for `data`, `find` and the key of `selectByPk`, also when the call waits in the queue; of `option` the first level is copied, and `option.instance` and `option.transaction` are used as they are. You may change, clear or reuse all of it as soon as the function has returned its promise. Bytes whose `ArrayBuffer` has been transferred away cannot be copied: the call rejects with `invalid data: must be a readable value`. The rows that `save` and `del` hand to the `error` and `change` events while they work are copies too, so a listener that changes them does not change what is stored.
 
 ### Closed instances
 
-`init()` hands you an instance you can share across calls through `option.instance`, and `instance.close()` ends it. Once closed, **every function rejects immediately** with a message naming the closed state — including `selectByPk`, which does not fall back to its usual `null`. This matters because a closed instance and "no such row" would otherwise look identical, and a deduplication caller reading that as "not present yet" would re-run the whole batch downstream. Do not keep using an instance after closing it; call `init()` again for a new one.
+`init()` hands you an instance you can share across calls through `option.instance`, and `instance.close()` ends it. Every `init()` returns an instance with a connection of its own: `close()` ends only that instance, can be called more than once, and does not affect other instances or calls that are still running. Once closed, **every function that is given this instance rejects immediately** with a message naming the closed state — including `selectByPk`, which does not fall back to its usual `null`. This matters because a closed instance and "no such row" would otherwise look identical, and a deduplication caller reading that as "not present yet" would re-run the whole batch downstream. Do not keep using an instance after closing it; call `init()` again for a new one.
 
-Note also that a plain call made without `option.instance` opens and closes its own connection, so it ends any instance you are holding. Do not mix the two styles against the same `WOrmReladb` object.
+A call without `option.instance` opens a connection of its own and closes it at the end; the instances you hold stay open. The file of an sqlite database can be deleted or moved when every instance you made with `init()` is closed and no call is running.
+
+`genTransaction()` opens the transaction on the instance that `init()` returned last and that is not closed yet. Give both to the function: `{ instance, transaction }`.
+
+### Events `change` and `error`
+
+- `change` is emitted after the operation as a whole has succeeded, also when it changed no row (the key exists already, nothing matched, the content is the same). Look at `res` for the numbers: `nInserted`, `nModified`, `nDeleted`. While `save` works, it also emits `change` with the mode `insert` for each row it adds.
+- Every listener is called, also when another one fails. A listener that throws, or whose promise rejects, does not change the result of the call and does not become an unhandled rejection: one diagnostic line is written for each failure (`change handler threw`, `error handler threw`, see [Diagnostic output](#diagnostic-output-optlogdetail-optfunlog-and-optlogging)).
+- The call does not wait for a promise that a listener returns.
+
+### Do not wait for this package inside a hook
+
+With `opt.useStable` (the default) one queue runs the operations of all `WOrmReladb` objects of the process one after the other. A hook, a setter or a validation function of a model runs in the middle of an operation. When it waits for a function of this package (`await w.select()`), that function waits for the operation to end and the operation waits for the hook: **neither ever finishes**, and every later call waits too.
+
+- To read or write the database in a hook, use the models of `sequelize` directly, with the `options.transaction` that the hook receives: `await instance.constructor.count({ transaction: options.transaction })`.
+- Starting a call without waiting for it is fine, and so is any call in a `change` or `error` listener, because the operation does not wait for listeners.
 
 ### Condition (`find`) whitelist for `select` and `delAll`
 
@@ -2277,7 +2295,7 @@ The scope of the atomicity guarantee, by range:
 |---|---|---|
 | Cross process — several processes against the same database | Yes | The database itself. `insert` and `save` write through single conditional statements, and the primary key unique constraint decides the winner. Independent of `opt.useStable`. |
 | Single process — several parallel calls in one process | Yes **when `opt.useStable` is `true`** (the default) | A built-in queue that runs one operation at a time. |
-| Single process, with `opt.useStable` set to `false` | **No** | — |
+| Single process, with `opt.useStable` set to `false` | As between processes; this package does not put the calls in order | The database itself |
 
 What you can rely on when two callers work at the same time (two processes, or two objects in one process):
 
@@ -2292,7 +2310,7 @@ What you can rely on when two callers work at the same time (two processes, or t
 
 What is **not** guaranteed: whether `delAll` also removes a matching row that another caller inserts at the same moment. `save` and `del` work row by row, so when the connection breaks in the middle the call rejects and the rows handled before that moment stay saved or deleted; calling again with the same primary keys is safe. `delAll` can also reject after it has taken effect (a lost reply); calling it again is safe, but it also deletes matching rows that were added in between.
 
-**Do not issue parallel calls from one process while `opt.useStable` is `false`.** Each instance holds one shared connection, opened at the start of a call and closed at its end, so a second call running in parallel closes the connection the first one is still using. Measured on 30 parallel calls in a single process: sqlite raised `SQLITE_MISUSE: Database handle is closed` and rejected 12 of the batches, mssql reported `ConnectionManager.getConnection was called after the connection manager was closed!` as a per row failure; both ended with 29 of the 30 rows written, so writes are silently lost. Keep the default `true`, or serialize the calls yourself (for example `await` them one by one).
+**Keep `opt.useStable` at its default `true`.** With `false` the calls of one process run at the same time, each on a connection of its own. They do not close the connection of one another, but they wait for each other's locks: on sqlite a call rejects with `SQLITE_BUSY` when the [waiting limit](#waiting-limits) is reached, and on mssql every call opens its own connections. Measured on sqlite with 30 parallel `insert` calls in a single process, 3 rounds: 30 rows each time and no rejection.
 
 Cross process was measured with 2 independent processes against the same 20 primary keys: `nInserted` summed to exactly 20 with 20 rows in the table, and with each process writing a different column to those keys all 40 operations returned `ok: 1` with both columns preserved on all 20 rows. sqlite was repeated over 6 rounds to rule out timing dependent `SQLITE_BUSY`. Platform: Windows 11, Node 24, sequelize 6, MSSQL 2022.
 
@@ -2550,7 +2568,7 @@ The key of a row (`opt.pk`, `id` by default) counts as **given** only when it is
 | `del` | that row reports `{ n: 0, nDeleted: 0, ok: 0, err: 'invalid data[<i>].<pk>' }` and **nothing is deleted** |
 | `selectByPk` | takes a plain key, not a row: unchanged (a row object returns `null`) |
 
-The check reads the value the same way as before and looks at the property descriptor only when a key was given (it never calls a getter for this, and a key that is `undefined`, `null` or `''` is not looked at): input with an own key is read exactly as often as before. A value that throws when it is read keeps the rule of *Input that cannot be read* (a refused key). Not changed: an **own** enumerable key (also an own accessor, which is copied as a data property when your data is copied, and an own key that shadows an inherited one), the other (non-key) fields of a row, and a row whose keys are all inherited (the call returns the empty result, as before).
+The check reads the value the same way as before and looks at the property descriptor only when a key was given (it never calls a getter for this, and a key that is `undefined`, `null` or `''` is not looked at): input with an own key is read exactly as often as before. A value that throws when it is read keeps the rule of *Input that cannot be read* (a refused key). Not changed: an **own** enumerable key (also an own accessor, which is copied as a data property when your data is copied, and an own key that shadows an inherited one), the other (non-key) fields of a row, and a single row whose fields are all inherited (the call returns the empty result, as before).
 
 ### Breaking changes: only an own, enumerable key counts
 
@@ -2563,8 +2581,8 @@ The check reads the value the same way as before and looks at the property descr
 | an inherited key whose value is refused or malformed (an object, `NUL` in a string, …) | rejected as a refused or malformed key (`invalid id: …`) | treated as "no key given" like any inherited key; `del` reports `invalid data[i].id` |
 
 - **Who is affected**: code that builds rows with `Object.create(template)`, class instances with the key on the prototype, or objects whose key was defined non-enumerable, and relied on the key being picked up. Give the key as an own property (`{ ...template, id }`, `Object.assign({}, row)`, or define it enumerable) to keep the old effect.
-- The check of your data (well formed strings) ignores an inherited key, so its value is neither read nor checked (an inherited key that is an unreadable object, or a string with a lone surrogate, is "no key given" like any other); the other inherited fields of the row are checked as before. The only rows that are checked as a whole, including an inherited key, are built-in objects that are not plain objects or class instances (a `Map`, a `Set`, an `Error`, an array); a key inherited by such a row is still "no key given".
-- **Known limit**: a key that you define as an own enumerable property on top of a prototype that has the same name as a **frozen** or **getter-only** property makes the copy of your data fail (`invalid data: must be a readable value`), and with a **setter** on the prototype the setter is called and the key counts as inherited. This comes from the way your data is copied and is not new.
+- The check of your data (well formed strings) ignores an inherited key, so its value is neither read nor checked (an inherited key that is an unreadable object, or a string with a lone surrogate, is "no key given" like any other). Accessors on the prototype are not called; a string with a lone surrogate in another inherited data property is refused, although it would not be stored.
+- A key that you define as an own enumerable property is used, also when the prototype has a property of the same name that is frozen, has only a getter, or has a setter (the setter is not called).
 - `chkWf` of `src/cvFind.mjs` (same signature) treats an inherited or non-enumerable key as not given, and `src/cvFind.mjs` also exports `isOwnPk(row, pk)`.
 
 ### Input that cannot be read
@@ -2580,7 +2598,7 @@ invalid <name>: must be a readable value
 | `opt` (the constructor argument) | `opt` | `new WOrmReladb(opt)` | throws (synchronously) |
 | `opt.url`, `opt.db`, `opt.cl`, `opt.fdModels`, `opt.modelType`, `opt.pk`, `opt.storage`, `opt.autoGenPk`, `opt.useStable`, `opt.useEncryption` | `opt.<name>` | constructor | throws (synchronously); a readable value of the wrong type still falls back to the default, except for `url`, `db`, `cl`, `storage` and `fdModels`, which are refused (see [below](#breaking-changes-invalid-opt-url-db-cl-storage-and-fdmodels-versions-after-11106)) |
 | `option` (second argument) | `option` | `select`, `selectByPk`, `insert`, `insertBulk`, `save`, `del`, `delAll` | rejects; the `error` event is emitted once with `data` = `null` (nothing is written, nothing is connected) |
-| `data` itself, **or anything inside it that cannot be copied**: an `id` property, a member of a row, an item of the array, a `u8a` field that is a revoked `Proxy` or a throwing getter (also a `Date` whose prototype is `null`, or a structure nested too deep) | `data` | `insert`, `insertBulk`, `save`, `del` | rejects; the `error` event is emitted once with `data` = `null`, nothing is written (a nested value is treated exactly like the top level: the copy step does not tell them apart); a readable value of the wrong type (`5`, a string, `null`, `{}`, `[]`) still returns the empty result as before |
+| `data` itself, **or anything inside it that cannot be copied**: an `id` property, a member of a row, an item of the array, a `u8a` field that is a revoked `Proxy` or a throwing getter (also a `Date` whose prototype is `null`, bytes whose `ArrayBuffer` was transferred away, or a structure nested too deep) | `data` | `insert`, `insertBulk`, `save`, `del` | rejects; the `error` event is emitted once with `data` = `null`, nothing is written (a nested value is treated exactly like the top level: the copy step does not tell them apart); a readable value of the wrong type (`5`, a string, `null`, `{}`, `[]`) still returns the empty result as before |
 | `pk` (first argument) | `pk` | `selectByPk` | rejects (the `error` event is emitted once, `data` = `null`); a readable value that is not a key (also `new String(…)`, `new Number(…)`) still returns `null` |
 | `option` | `option` | `genModelsByDB` | throws (synchronously, as this function always did for input it cannot spread) |
 | `option.db`, `option.fdModels`, `option.storage` | `option.<name>` | `genModelsByDB` | throws (synchronously); a readable value that is given but is not a string with content is refused as well (see [below](#breaking-changes-invalid-opt-url-db-cl-storage-and-fdmodels-versions-after-11106)) |
@@ -2588,7 +2606,7 @@ invalid <name>: must be a readable value
 
 An **accessor that throws** (the container is readable, one member throws when it is read; `chkReadable` does not call accessors, so this is caught where the member is read) is refused the same way and **its exception text is never passed on**, since the text is chosen by your object and may contain secrets: `invalid opt.<member>` (constructor), `invalid option.<member>` (`instance`, `transaction`, `returnList`, `autoInsert` of the second argument), `invalid pk` (`selectByPk`), `invalid opt.type` / `invalid tabs` (`genModelsByTabs`), `invalid option` (`genModelsByDB`, which cannot tell which member), and for a primary key that throws when it is read the message of a refused key (`invalid id: not a string or finite number at …`).
 
-A value **inside** your data that cannot be read (an `id` property, a member of a row or an array item that is itself a revoked `Proxy` or a throwing getter) fails while your data is copied. The copy step does not tell the top level from a nested value, and it does not tell "cannot be read" from "cannot be copied" (a `Date` whose prototype is `null`, a structure nested too deep): every failure of the copy is `invalid data: must be a readable value`, with the same path as the top level (`error` event once, `data` = `null`, the promise rejects, nothing is written, no key is generated). What happens **after** the copy (a getter on the prototype that is read later, the `message` of an `Error` value …) keeps its existing path: an exception thrown by your object is handed back after masking (the text is your object's, not guaranteed by this package). Checking and generating happen before anything is written: `genModelsByTabs` reads all of `tabs` first, so a refused table leaves no folder and no file behind.
+A value **inside** your data that cannot be read (an `id` property, a member of a row or an array item that is itself a revoked `Proxy` or a throwing getter) fails while your data is copied. The copy step does not tell the top level from a nested value, and it does not tell "cannot be read" from "cannot be copied" (a `Date` whose prototype is `null`, a structure nested too deep): every failure of the copy is `invalid data: must be a readable value`, with the same path as the top level (`error` event once, `data` = `null`, the promise rejects, nothing is written, no key is generated). After the copy no accessor of a row is called any more; an accessor on its prototype is not called at all. A value that is not copied (an `Error`, a `Blob`) can still throw when it is read later: that exception is handed back after masking (the text is your object's, not guaranteed by this package). Checking and generating happen before anything is written: `genModelsByTabs` reads all of `tabs` first, so a refused table leaves no folder and no file behind.
 
 ### Breaking changes: input that cannot be read
 
@@ -2640,6 +2658,10 @@ Two kinds of input are refused, **the whole batch at once, before any folder or 
 |---|---|
 | a type name that is not a key of `DataTypes` of `sequelize` (`STRING(100)`, `DataTypes.STRING`, a misspelling, a key that is not a type) | `invalid type: not a sequelize DataTypes name (<m> of <n> fields, first at table index <i>, field index <j>), no model file written` |
 | a table name that cannot be a file name (`isFileName` of `wsemi`: a path separator, `.` or `..`, `NUL`, on Windows also `<>:"\|?*` and control characters, an empty name; also a lone surrogate) | `invalid table name: not usable as a file name (<m> of <n> tables, first at index <i>), no model file written` |
+
+An `fd` that is given but is not a string with content, contains a lone surrogate, or has a segment that ends with a dot throws `invalid fd: …` before a folder is made; `undefined` and `null` use `./models`.
+
+A `js` model file is loaded again when its content has changed since it was last loaded, so models can be generated anew while the process runs. Files that a model file loads with `require` are not watched. A file that exists but cannot be loaded makes the functions reject with `can not import model: <cl>, failed to load <cl>.<type>`; the original error is in the diagnostic output.
 
 Failures while writing are reported, not only logged: if the folder cannot be created `genModelsByTabs` throws `invalid fd: can not create the folder` (no file written); if a file cannot be written the diagnostic output (`save file catch`) is written first and then it throws `can not write model file (file <k> of <n>, <w> written before it)`. The files written before the failing one stay, the later tables are not written; the message carries neither the path nor the text of the system error. The models of all tables are put together before the first file is written.
 
@@ -2761,6 +2783,32 @@ There is no transition period and no option for the old behavior. A refusal of `
 | `opt.fdModels` with a lone surrogate | accepted; two different names could lead to the same folder | the constructor throws `invalid opt.fdModels: string contains lone surrogate`, as for the other four keys | use a well formed name |
 
 What did **not** change: every valid setting, the other options (`modelType`, `pk`, `autoGenPk`, `useStable`, `useEncryption`, `logging` and so on: a readable value of the wrong type still falls back to the default), the messages for an `opt.url` that cannot be parsed, and `':memory:'` and `file:` as `opt.storage`. On Windows `opt.storage` names that differ only in letter case still lead to the same file; the constructor does not check this. SQL Server does not count the spaces at the end of a database name when it compares names, so `opt.db: 'worm'` and `opt.db: 'worm '` are the same database there; the constructor does not check this either.
+
+### Breaking changes: listeners, arguments, instances, items that are not objects, model files (versions after 1.1.108)
+
+There is no transition period and no option for the old behavior.
+
+| What | Before | Now | What to do |
+|---|---|---|---|
+| `change` and `error` listeners | called in turn until one of them threw | every listener is called; one that throws, or whose promise rejects, gives one diagnostic line and changes nothing else | remove work-arounds |
+| changing `find`, `option` or the object given as a key directly after the call | the changed content could be used, when the call waited in the queue | what you gave at the moment of the call is used, as for `data` | set everything before the call |
+| an item that is not an object (`null`, a number, a string, an array, a `Date`, a `Map`, a function) in the array given to `insert`, `insertBulk` or `save` | an error of the JavaScript engine (`Cannot set properties of null …`); a `Date`, a `Map` or a function was stored as an empty row with a generated key; in `save` the other rows were written; with `opt.autoGenPk: false` the message was `invalid data[<index>].<pk>, autoGenPk is false` | the call rejects before anything is written, with `invalid data[<index>]: must be an object` | filter the array first. `[]` and `[null]` are still "no data" |
+| a single object with a `Symbol.toStringTag` of its own or of its class | treated as "no data", or as an array when the tag was `Array` | one row, when it has a field. In an array it was a row before, too | none |
+| an accessor on the prototype of a row (a `get` of a class, for example) | it was read by the checks | it is not called: only own, enumerable fields are checked and stored | give the value as an own field when it has to be stored |
+| a row in an array that has an own field with the name of an accessor or of a read-only property of its prototype | the field could be lost, or the call rejected with `invalid data: must be a readable value` | the own field is stored | none |
+| a row whose prototype is a `Proxy` with a throwing `ownKeys` or `getPrototypeOf` trap | the call could be rejected with `invalid data: must be a readable value` or with the text of the trap's own error | the traps are not triggered; the own fields are used | none |
+| an `ArrayBuffer`, a `SharedArrayBuffer`, a `Date`, a `Map` or a `Set` from another realm (`vm`, `jest`) | an `ArrayBuffer` was stored as the text `[object ArrayBuffer]` in a `BLOB` column; `insertBulk` refused a `Date` in a text column | the same result as for a value of this realm | none |
+| `init()` twice, or a call without `option.instance` while you hold an instance | closing one instance, and the end of a call without `option.instance`, ended the other instances as well: they rejected with `instance is closed, need to use init() to get a new instance`. With parallel calls and `opt.useStable: false` a connection could stay open, and the sqlite file could not be deleted | every instance has a connection of its own, stays usable until its own `close()`, and `close()` can be called more than once | close every instance that you make with `init()`; nothing else closes it any more |
+| `createStorage()` together with other calls | ran at the same time as they did | waits in the queue as they do (`opt.useStable: true`) | do not wait for it inside a hook |
+| a model file that exists but cannot be loaded (a syntax error, a definition that throws, JSON that is not valid) | rejected with `…, need to use genModelsByDB, genModelsByTabs or create <cl>.<type>` | rejects with `can not import model: <cl>, failed to load <cl>.<type>`; the original error is in the [diagnostic output](#diagnostic-output-optlogdetail-optfunlog-and-optlogging) with `logDetail` or `funLog`. A file that does not exist is reported as before | correct the file |
+| a `js` model file that is rewritten while the process runs | the first version was used until the process ended | the file is loaded again when its content has changed, as a `json` file always was. Files that the model file loads with `require` are not watched | none |
+| `genModelsByTabs(fd, tabs, opt)`: an `fd` that is given but is not a string with content | the default folder `./models` was used | throws `invalid fd: must be a non-empty string` before a folder is made; a lone surrogate and a segment that ends with a dot are refused as well. `undefined` and `null` still use the default | pass a string, or leave it out |
+| a relative `opt.fdModels` | resolved at each call | resolved once, by the constructor, as `opt.storage` | give an absolute path when you change the working directory before you create the object |
+| an sqlite url without `opt.useEncryption` that has no user name and password, such as `sqlite://` | the constructor threw `invalid username or password in opt.url` | accepted | none |
+| `DECIMAL` without a precision on sqlite: a condition or a primary key with decimals (`select({ price: '12.34' })`) | rejected (`… with scale [0]`) | accepted, because sqlite stores the decimals. On mssql such a column is `DECIMAL(18,0)`, and the value is refused as before | none |
+| `save` of a number below 0.0001, or with more than 13 digits, in a text column | could be taken as unchanged although sqlite stores it in another form (`0.00001` as `1.0e-05`) | written, `nModified: 1` | give the text itself when the form matters |
+
+What did **not** change: the names, the arguments and the results of the functions, the names and the arguments of the events, the diagnostic labels, `[]` and `[null]` as "no data", and the `ok: 0` of `del` for an item without a key.
 
 ## Documentation
 To view documentation or get support, visit [docs](https://yuda-lyu.github.io/w-orm-reladb/WOrm.html).

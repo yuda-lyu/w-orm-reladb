@@ -18,6 +18,7 @@
 | `rulebook_write.md` | 寫入與主鍵 |
 | `rulebook_model.md` | model 檔、發布產物與建構設定 |
 | `rulebook_conn.md` | 連線、錯誤管道與診斷輸出 |
+| `rulebook_evt.md` | 事件、呼叫當下之快照與資料之複製 |
 | `rulebook_breaking.md` | 破壞性變更紀錄 |
 
 | 條號 | 主題 | 分冊 |
@@ -62,6 +63,13 @@
 | R38 | 值為 `undefined` 之欄、`save` 之內容相同與欄之取代 | `rulebook_write.md` |
 | R39 | `BLOB` 欄之位元組值與 `null`,文字、數值、日期、布林欄不可存入位元組值,`Blob` 不可存入,數據與事件之位元組為獨立之複本 | `rulebook_write.md` |
 | R40 | 決定儲存位置之設定給了而無效者拒絕(建構與 `genModelsByDB`) | `rulebook_conn.md` |
+| R41 | 事件之發送:每個監聽函數皆被呼叫,其出錯不影響操作 | `rulebook_evt.md` |
+| R42 | 引數於呼叫當下取快照 | `rulebook_evt.md` |
+| R43 | 每次初始化各自持有自己之實例,關閉逐實例 | `rulebook_conn.md` |
+| R44 | 列之形狀、複製與檢核:檢核之值即寫入之值 | `rulebook_evt.md` |
+| R45 | model 檔載入失敗之訊息、改寫後之重新載入 | `rulebook_model.md` |
+| R46 | `opt.fdModels` 之解析時點、`genModelsByTabs` 之 `fd` | `rulebook_model.md` |
+| R47 | 連線或認證失敗者不留開啟之連線 | `rulebook_conn.md` |
 
 ## 已知限制(文件化)
 
@@ -69,7 +77,8 @@
 - **`insertBulk` 各列欄位不一(R38)**:全批為單一語句,同批他列給了某欄者,未給之列存為 `NULL` 而非資料表之預設值(sqlite、mssql 實測;sequelize 之行為)。
 - **以前存入文字等欄之位元組值(R39)**:不回頭處理;sqlite 讀回為 `Buffer`,mssql 讀回為他字,須由使用端自來源重寫。
 - **model 內以字串所寫而名稱認不出之型別(R39;如 `BIT`、`XML`)**:不檢核位元組值,照 sequelize 與驅動原行為。
-- **帶自訂 `Symbol.toStringTag` 之列(既有,未改)**:`cloneDeep` 不複製此類物件,補上之主鍵會寫回呼叫端之物件;同一物件第二次起出現者另行複製(R37)。
+- **帶自訂 `Symbol.toStringTag` 之物件作為欄位值(R44)**:深層複製原樣交回而與呼叫端共用;作為列者恆為新物件。
+- **hook 內等待本套件之函數(D/1;README〈Do not wait for this package inside a hook〉)**:`useStable` 為 `true` 時該函數排在目前之操作之後,兩者互等而不返回,不偵測;hook 內須查資料庫者以 `options.transaction` 直接用 sequelize 之 model。
 - **提交已生效而回覆遺失(R33)**:連線恰於提交時中斷者,`insert`、`insertBulk` 為 reject 而各列已寫,無從分辨。自帶主鍵者以 `insert` 重試不會重複;自動產生主鍵者須先查再決定。
 - **`insert` 不包交易之兩種方言(R33)**:`postgres` 與加密之 sqlite 中途失敗時,其前各筆留下。
 - **回復曾有子交易之巢狀交易(R33)**:sequelize 6 把上一層改為與最近所開之子交易同名,故回復該層只回到該子交易開始之處,其前之寫入留下,不論由誰寫入(不經本套件亦同,實測)。不處理;須全部回復者回復最外層。

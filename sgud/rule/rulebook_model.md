@@ -6,6 +6,7 @@
 
 - 任何函數皆不寫 model 檔。model 完全沒有主鍵設定而有 `opt.pk` 欄(預設 `id`)者,於記憶體內把該欄補為主鍵(2026-12-15 起依 `opt.pk`,前版寫死 `id`:主鍵另名而 model 未標主鍵時,sequelize 會自行加上資料表所無之 `id` 欄;已有其他主鍵者不改動,否則成為複合主鍵而使主鍵去重失效〔opus F14〕):js 格式於呼叫定義函數期間暫以實例自有屬性包裝 `sequelize.define`,結束即刪除該屬性;json 格式於 `define` 前補上(`src/importModels.mjs`)。原 `src/modifyModel.mjs` 已刪除〔sol F16:照搬 w-orm-mdb 之「需要時寫檔」於第一次讀取仍會寫檔〕。
 - **`src/importModels.mjs` 為系列內匯入 model 檔之單一實作**:w-orm-mdb 深層引用之(原自備一份且會改寫使用者之 model 檔,2026-12-15 移除),簽章與路徑不得擅改;型別取自傳入之 sequelize 實例所屬之類別(`sequelize.constructor`),不另引入 sequelize,使兩套件各裝一份 sequelize 時型別仍與實例同源。
+- **其後之增訂**(2026-12-29):載入失敗之訊息與改寫後之重新載入見 R45;`opt.fdModels` 之解析時點見 R46。
 - 盤點:`rg -n "writeFileSync|renameSync|unlinkSync" src/` → 只可命中 `src/genModelsByTabs.mjs`(專屬函數,產生 model 檔為其用途,刻意保留);七函數、createStorage、init 之路徑不得命中。
 - 測試:`unit-importmodels-name` S5、S6(`opt.pk` 五種情形 × js/json、經 WOrmReladb);api-models(含縮排、空行、CRLF 之 model 經八個函數後位元組與 mtime 不變;缺主鍵設定之 model 亦不寫檔且 id 為主鍵;4 行程併發各 51 次操作後 model 檔不變且全部成功)。
 
@@ -13,7 +14,7 @@
 
 - `package.json` 之 `main` 為 `dist/w-orm-reladb.umd.js`(`toolg/gDistRollup.mjs` 經 w-package-tools 之 rollup 建置,含 `@rollup/plugin-commonjs`);經 main 使用者,預設 `modelType:'js'` 之 `importModels` 與七函數、`createStorage` 須與經 `src` 使用時同樣可用。
 - 成因(修正前;`git log -S"Could not dynamically require" -- dist/w-orm-reladb.umd.js` 顯示此樁自 2021-05-12 之 `ec401c5` 進入 dist 後未曾移除):`src/requireModel.js` 之 `require(fn)` 引數非字面值,commonjs 外掛將之換成必拋 `Could not dynamically require "<fn>"` 之樁;`importModels` 再被 `initSequelize` 轉成誤導訊息 `can not import model: …`(見 CLAUDE.md 除錯要點),測試只跑 `src` 而未發現。
-- 規則:打包進 dist 之原始碼(`src/` 與其引用之相依)不得有引數非字面值之 `require`;要依執行期路徑載入 CommonJS 檔,一律以 Node 內建 `module` 之 `createRequire(絕對路徑)` 產生 require 函數(其解析與模組快取同 `require`)。`module` 列入 `toolg/gDistRollup.mjs` 之 `external` 與 `globals`(同 `fs`、`path`)。不得改用 `import.meta` 之 `url` 以外屬性,不得於頂層宣告 `__filename`/`__dirname`(UMD 輸出之 `import.meta` 墊片只有 `url`,頂層 `__filename` 與墊片同名而 TDZ;w-package-tools 新版將拒絕)。
+- 規則:打包進 dist 之原始碼(`src/` 與其引用之相依)不得有引數非字面值之 `require`;要依執行期路徑載入 CommonJS 檔,一律以 Node 內建 `module` 之 `createRequire(絕對路徑)` 產生 require 函數(其解析與模組快取同 `require`)。`src/` 所匯入之 Node 內建模組(`fs`、`path`、`util`、`module`)皆列入 `toolg/gDistRollup.mjs` 之 `external` 與 `globals`;新增匯入時同改,建置輸出不得有該模組之 `could not be resolved`、`No name was provided` 警告。不得改用 `import.meta` 之 `url` 以外屬性,不得於頂層宣告 `__filename`/`__dirname`(UMD 輸出之 `import.meta` 墊片只有 `url`,頂層 `__filename` 與墊片同名而 TDZ;w-package-tools 新版將拒絕)。
 - 單一擁有者:`src/requireModel.js`(簽章 `requireModel(fn, sequelize, DataTypes)` 與路徑不變,被 w-orm-mdb、w-data-collector 深層引用;呼叫端皆以 `path.resolve` 給絕對路徑)。
 - 盤點:`rg -n "require\(" src/` → 只可命中 `src/requireModel.js` 之 `require('module')`(字面值)與 `module.exports` 外之 `req(fn)`(createRequire 所產生者,commonjs 外掛不改寫);`rg -n "import\.meta|__dirname|__filename|import\(" src/` → 0。建置產物不得含 `Could not dynamically require`(含被打包之相依)。
 - 下游:w-orm-mdb 之 dist 打包本套件之 `src/requireModel.js`,升級相依後重建即修正;其 `gDistRollup.mjs` 宜同樣把 `module` 列入 external/globals(未列時 rollup 以 browser 模式解析不到而當成 external 並發警告,產物仍 `require('module')`)。
@@ -37,3 +38,21 @@
 - **埠號與 `modelType`(第 1499 項,2026-12-24)**:`opt.url` 之埠號須為 1 至 65535 之整數(wsemi `iseint(port, { use: 'port' })`;sqlite 不檢),不合者於建構時拋 `invalid port in opt.url`,合者以 `cint` 轉為整數才交 sequelize——驅動以 `parseInt` 取值,`14x33` 會連到 14、`1e3` 會連到 1。`opt.modelType` 非 `'js'`、`'json'`(區分大小寫)者視為未給而用 `'js'`,使 `can not import model` 之訊息指向實際要找之檔名。`save` 之 `option.autoInsert` 非布林者視為未給而用 `true`。測試:`unit-insert-tx`、`api-constraint` 之 `autoInsert` 段。
 - **RD5**:`genModelsByDB` 之 `option.db` 優先於建構時 `opt.db`,`option.fdModels` 優先於建構時 `opt.fdModels`,models 檔寫於 `option.fdModels` 所指之資料夾;未給者(`undefined`、`null`)沿用建構時之值,給了而無效者拒絕(R40 之 9.;2026-12-27 前為沿用建構時之值)(前版 `option.database = opt.db`、`option.directory = opt.fdModels` 無條件蓋掉單次呼叫之值,實測給 `option.fdModels` 時檔仍寫入建構時之資料夾)。
 - **測試**:`test/unit-ctor-opt.test.mjs`(逐鍵不變、凍結等、讀取次數與順序;V12:`fdModels` 未給、`null` 皆採預設 `./models`)、`test/api-gendb-option.test.mjs`(sqlite,不動 docker;`option.db`、`option.fdModels` 優先、未給者沿用建構時之值;給了而無效者見 R40)、`test/unit-readable.test.mjs`(建構之 10 個站點皆經 `pickOpt`)。
+
+## R45 model 檔載入失敗之訊息、改寫後之重新載入(2026-12-29,kb1774;第 1698 項)
+
+- **狀態**:已套(晚於 1.1.108)。
+- **規則**(編號同測試之 R45-1 至 R45-3):
+  1. **檔案存在而載入失敗**(語法錯誤、定義函數拋錯、不合法之 JSON):訊息為 `can not import model: <cl>, failed to load <cl>.<類型>`,不叫使用端去產生 model,不含路徑與原錯誤文字;原錯誤只進診斷輸出(`can not import model`,R17)。
+  2. **檔案不存在者,及連線、同步失敗者,訊息不變**。區別由 `importModels` 之 `opt.onLoadErr` 告知:載入失敗且該路徑為檔案時,於 reject 之前呼叫;未給者(w-orm-mdb)行為不變。
+  3. **同一行程內改寫 model 檔者,其後之操作用新定義**:`requireModel` 比對檔案內容與上次載入成功時所記者,不同即清除該檔之模組快取而重新載入,相同者沿用而不重複執行檔案;`json` 本即每次讀取,兩者一致。model 檔再以 `require` 載入之其他檔不追蹤(README 載明)。
+- **相容**:`requireModel(fn, sequelize, DataTypes)` 之簽章與路徑、`importModels` 之引數不變(w-orm-mdb 深層引用)。
+- **測試**:`test/api-modelload.test.mjs`。
+
+## R46 `opt.fdModels` 之解析時點、`genModelsByTabs` 之 `fd`(2026-12-29,kb1774;第 1698 項)
+
+- **狀態**:已套(晚於 1.1.108)。
+- **規則**(編號同測試之 R46-1、R46-2):
+  1. **`opt.fdModels` 於建構時解析為絕對路徑**(同 `opt.storage`),其後變更工作目錄不影響;`genModelsByDB`、`genModelsByTabs` 之輸出夾於呼叫當下解析。
+  2. **`genModelsByTabs(fd, tabs, opt)` 之 `fd`**:`undefined`、`null` 為未給而用 `./models`;給了而不是有內容之字串(空字串、數字、物件等)、含孤立代理字元、任一段以點結尾者,於建立資料夾之前同步拋出 `invalid fd: ` 開頭之固定訊息,不改用預設。檢核與 `opt.fdModels` 同一份(`src/chkStoreOpt.mjs` 之 `getLoc`)。只有空白之字串照收,同 `opt.fdModels`。
+- **測試**:`test/api-modelload.test.mjs`、`test/unit-readable.test.mjs`(`fd` 不可讀者)。

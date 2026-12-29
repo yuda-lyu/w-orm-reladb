@@ -323,13 +323,12 @@ export function definePkOwnSuites(label, getOpt) {
             assert.strictEqual((await adm.select({ id: 'n1' }))[0].name, 'keep')
         })
 
-        it('非物件之列與無自有鍵之物件(既有處置不變): insert([5])拋原生TypeError(autoGenPk為true)、autoGenPk為false時為未帶之拒絕; 鍵全在原型上之單一物件與空物件為輸入無效之早退', async function() {
-            //S1 非物件之列維持賦值(使既有之原生TypeError訊息不變); 其餘為規則以外之行為
+        it('非物件之列: insert([5])整批拒絕而訊息固定, 與autoGenPk無關(R44), del之該筆ok為0; 無自有鍵之物件(既有處置不變): 鍵全在原型上之單一物件與空物件為輸入無效之早退', async function() {
             await reset(SEED_Y)
-            let r = await settle(wT.insert([5]))
-            assert.strictEqual(msgOf(r.err), `Cannot create property 'id' on number '5'`)
-            let rf = await settle(wF.insert([5]))
-            assert.strictEqual(msgOf(rf.err), 'invalid data[0].id, autoGenPk is false')
+            for (let w of [wT, wF]) {
+                let r = await settle(w.insert([5]))
+                assert.strictEqual(msgOf(r.err), 'invalid data[0]: must be an object')
+            }
             assert.deepStrictEqual(await wT.insert(Object.create({ id: 'a9' })), { n: 0, nInserted: 0, ok: 1 })
             assert.deepStrictEqual(await wT.insert({}), { n: 0, nInserted: 0, ok: 1 })
             assert.deepStrictEqual(await wT.save(Object.create({ id: 'a9' })), [])

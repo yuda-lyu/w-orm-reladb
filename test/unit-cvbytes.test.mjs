@@ -1,9 +1,10 @@
 import assert from 'assert/strict'
+import vm from 'vm'
 import { spawnSync } from 'child_process'
 import Sequelize from 'sequelize'
 import cvBytes, { isBytes, isBinCol, isNoBytesCol, toBuffer } from '../src/cvBytes.mjs'
 import fixWriteSql, { WRITE, BytesErr } from '../src/fixWriteSql.mjs'
-import cloneData, { cloneRow } from '../src/cloneData.mjs'
+import copyRows, { cloneRow, chkRows } from '../src/copyRows.mjs'
 
 
 //R39(sgud/rule/rulebook_write.md): 欄位型別之分類, 與產生寫入語句時之處置; 皆不連線. 實際存入之內容見api-rowinput.mjs
@@ -133,6 +134,9 @@ describe('R39 位元組值與欄位型別', function() {
         for (let v of [Buffer.from('a'), Buffer.alloc(0), u8(1), new Float64Array(1), new BigInt64Array(1), new DataView(new ArrayBuffer(1)), new ArrayBuffer(1), new SharedArrayBuffer(1)]) {
             assert.equal(isBytes(v), true, Object.prototype.toString.call(v))
         }
+        for (let t of ['ArrayBuffer', 'SharedArrayBuffer', 'Uint8Array']) { //來自他領域者亦同
+            assert.equal(isBytes(vm.runInNewContext(`new ${t}(1)`)), true, t)
+        }
         for (let v of [undefined, null, 'a', 1, 1n, true, [1, 2], { length: 1, byteLength: 1 }, new Date(), new Blob(['a'])]) {
             assert.equal(isBytes(v), false, String(v))
         }
@@ -209,6 +213,21 @@ describe('R39 位元組值與欄位型別', function() {
             }
             let v = { id: 'a', xml: u8(1) }
             assert.ok(cvBytes(md, v).v === v)
+        })
+
+        it('換為Buffer而另建之列: 原型與不可列舉之自有屬性(遮蔽繼承之存取器者, R44)皆保留, 其他欄仍可改寫', function() {
+            let proto = {
+                get str() {
+                    throw new Error('不得執行')
+                },
+            }
+            let v = Object.defineProperty(Object.assign(Object.create(proto), { id: 'a', blo: u8(1) }), 'str', { value: undefined, writable: true, configurable: true })
+            let r = cvBytes(mkMd(), v).v
+            assert.ok(r !== v && Buffer.isBuffer(r.blo))
+            assert.equal(Object.getPrototypeOf(r), proto)
+            assert.deepEqual(Object.getOwnPropertyDescriptor(r, 'str'), { value: undefined, writable: true, enumerable: false, configurable: true })
+            r.id = 'b'
+            assert.deepEqual([r.id, v.id, Object.keys(r)], ['b', 'a', ['id', 'blo']])
         })
 
         it('有可改寫存入值之hook者不於此處判定(由產生語句時判定), DATE、DATEONLY欄除外; 其他hook不影響', function() {
@@ -542,7 +561,7 @@ describe('R39 位元組值與欄位型別', function() {
     })
 
 
-    describe('cloneData、cloneRow(R39之12.)', function() {
+    describe('copyRows、cloneRow(R39之12.)', function() {
 
         //VALUES, 各種位元組值; 所指範圍皆不自緩衝區之起點始
         let ab = () => new Uint8Array([9, 9, 9, 9, 9, 9, 9, 9, 1, 2, 3, 4, 5, 6, 7, 8]).buffer
@@ -577,7 +596,7 @@ describe('R39 位元組值與欄位型別', function() {
             for (let [what, mkValue] of Object.entries(VALUES)) {
                 let v = mkValue()
                 let exp = Buffer.from(bytesOf(v)).toString('hex')
-                let r = cloneData([{ id: 'a', v, o: { a: [v] } }])
+                let r = copyRows([{ id: 'a', v, o: { a: [v] } }], 'id')
                 for (let c of [r[0].v, r[0].o.a[0], cloneRow({ v }).v]) {
                     assert.equal(Object.getPrototypeOf(c), Object.getPrototypeOf(v), what)
                     assert.equal(c.length, v.length, what)
@@ -594,23 +613,23 @@ describe('R39 位元組值與欄位型別', function() {
 
         it('同一位元組值出現於數列者各為獨立之複本', function() {
             let v = Buffer.from('ab')
-            let r = cloneData([{ v }, { v }])
+            let r = copyRows([{ v }, { v }], 'id')
             r[0].v.fill(0)
             assert.equal(r[1].v.toString(), 'ab')
         })
 
-        it('cloneData: 於打包後之dist之條件下亦複製Buffer(該條件下lodash之cloneDeep與原值共用記憶體)', function() {
+        it('copyRows: 於打包後之dist之條件下亦複製Buffer(該條件下lodash之cloneDeep與原值共用記憶體)', function() {
             //打包後之lodash得見exports與module, 其cloneDeep即改以buffer.slice()複製Buffer; 於子行程造出相同條件, 並以cloneDeep之結果證明條件成立
             let code = `
                 globalThis.exports = {}
                 globalThis.module = { exports: globalThis.exports }
                 let { default: cloneDeep } = await import('lodash-es/cloneDeep.js')
-                let { default: cloneData } = await import(process.argv[1])
+                let { default: copyRows } = await import(process.argv[1])
                 let b = Buffer.from('ab')
-                let [x, y] = [cloneDeep({ b }).b, cloneData({ b }).b]
+                let [x, y] = [cloneDeep({ b }).b, copyRows({ b }, 'id').b]
                 b.fill(0)
                 console.log(JSON.stringify([x.toString('hex'), y.toString('hex')]))`
-            let r = spawnSync(process.execPath, ['--input-type=module', '-e', code, new URL('../src/cloneData.mjs', import.meta.url).href], { encoding: 'utf8', timeout: 30000, windowsHide: true })
+            let r = spawnSync(process.execPath, ['--input-type=module', '-e', code, new URL('../src/copyRows.mjs', import.meta.url).href], { encoding: 'utf8', timeout: 30000, windowsHide: true })
             assert.deepEqual([r.stdout.trim(), r.stderr], ['["0000","6162"]', ''])
         })
 
@@ -632,7 +651,37 @@ describe('R39 位元組值與欄位型別', function() {
             assert.deepEqual({ ...r }, { v: Buffer.from('ab') })
             assert.notEqual(r, v)
             assert.equal(Object.getPrototypeOf(r), Tag.prototype)
-            assert.deepEqual([1, 'ab', null, undefined].map(cloneRow), [1, 'ab', null, undefined])
+            assert.deepEqual([1, 'ab', null, undefined].map((x) => cloneRow(x)), [1, 'ab', null, undefined])
+        })
+
+        it('copyRows: 列內指向該列自己之參照, 於複本內指向該列之複本; 不同列各自獨立', function() {
+            let v = { id: 'a', o: { k: 1 } }
+            v.self = v
+            v.o.up = v
+            v.list = [v]
+            for (let r of [copyRows(v, 'id'), copyRows([v, v], 'id')[1], cloneRow(v)]) {
+                assert.notEqual(r, v)
+                assert.equal(r.self, r)
+                assert.equal(r.o.up, r)
+                assert.equal(r.list[0], r)
+                assert.notEqual(r.o, v.o)
+            }
+            let rs = copyRows([v, v], 'id')
+            assert.notEqual(rs[0], rs[1])
+        })
+
+        it('copyRows: 有欄位之列不讀其型別標籤, 原型上之標籤存取器不執行(R44); 沒有欄位者讀之以分辨是否為內建物件', function() {
+            let n = 0
+            let proto = {
+                get [Symbol.toStringTag]() {
+                    n++
+                    return 'X'
+                },
+            }
+            let r = copyRows([Object.assign(Object.create(proto), { id: 'a', v: 1 })], 'id')
+            assert.deepEqual([n, { ...r[0] }, Object.getPrototypeOf(r[0]) === proto], [0, { id: 'a', v: 1 }, true])
+            assert.equal(chkRows([Object.create(proto)]), 'invalid data[0]: must be an object')
+            assert.ok(n > 0)
         })
 
         it('cloneRow: 原型上有同名setter之欄(由套件補入之主鍵即以defineProperty設為自有), 複本仍有該欄而不呼叫setter, 原型與Symbol鍵不變; 內建種類之列種類不變', function() {

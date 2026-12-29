@@ -170,9 +170,12 @@ describe('genModelsByTabs: fd、tabs、opt與欄位型別之可讀性(R23)', fun
         })
     }
 
-    it('fd為可讀而型別不符之值(5、null、undefined、空字串、ownKeys拋錯): 照既有行為用預設資料夾(以空tabs驗證, 不寫檔)', function() {
-        for (let v of [5, null, undefined, '', mkKeysThrow()]) {
+    it('fd未給(null、undefined)者用預設資料夾(以空tabs驗證, 不寫檔); 給了而不是有內容之字串者拒絕(R46)', function() {
+        for (let v of [null, undefined]) {
             assert.doesNotThrow(() => genModelsByTabs(v, {}))
+        }
+        for (let v of [5, '', mkKeysThrow()]) {
+            assert.throws(() => genModelsByTabs(v, {}), (err) => msgOf(err) === 'invalid fd: must be a non-empty string')
         }
     })
 
@@ -361,7 +364,7 @@ describe('站點盤點(原始碼掃描, R22、R23)', function() {
         let locs = [...src.matchAll(/opt\.(\w+) = pickLoc\(optIn, '(\w+)'\)/g)].map((m) => [m[1], m[2]])
         assert.deepStrictEqual(locs.map((v) => v[0]), locs.map((v) => v[1]), '賦值之成員名須與讀取之成員名一致')
         assert.deepStrictEqual(locs.map((v) => v[0]).sort(), [...LOC_MEMBERS].sort())
-        assert.deepStrictEqual([...src.matchAll(/opt\.(\w+) = getLoc\('(\w+)', opt\.(\w+), /g)].map((m) => m.slice(1, 4)).sort(), LOC_MEMBERS.filter((k) => k !== 'storage').sort().map((k) => [k, k, k]))
+        assert.deepStrictEqual([...src.matchAll(/opt\.(\w+) = (?:path\.resolve\()?getLoc\('(\w+)', opt\.(\w+), /g)].map((m) => m.slice(1, 4)).sort(), LOC_MEMBERS.filter((k) => k !== 'storage').sort().map((k) => [k, k, k]))
         assert.strictEqual(count(src, / opt\.storage = getStorage\(opt\.storage\)/g), 1, 'storage另有最末段之檢核, 由getStorage判定')
         assert.strictEqual(count(src, /\bis(?:estr|bol)\(opt\./g), 0, '建構段不得再以opt.<成員>直接餵判斷函數(須經pickOpt)')
         assert.strictEqual(count(src, /\bis(?:estr|bol)\(readOpt\(/g), 0, '建構段不得再於判斷處與探針處各讀取一次(讀兩次: 存取器之副作用與前後不一致)')
@@ -383,8 +386,8 @@ describe('站點盤點(原始碼掃描, R22、R23)', function() {
         assert.strictEqual(count(src, /return procUnreadableData\(mode\)/g), 1, 'snap之複製拋錯後探針')
     })
 
-    it('option: 各入口之option成員皆經getOpt(單一出口), 原寫法get(option, ...)只留於getOpt內', function() {
-        assert.strictEqual(count(src, /\bget\(option, /g), 1, 'get(option,只留getOpt內一處')
+    it('option: 於呼叫當下經snapOpt讀取(單一出口, R42), 各入口皆經getOpt取快照之成員; 原寫法get(option, ...)只留於snapOpt內', function() {
+        assert.strictEqual(count(src, /\bget\(option, /g), 1, 'get(option,只留snapOpt內一處')
         assert.strictEqual(count(src, /\bgetOpt\(option, '(instance|transaction|returnList|autoInsert)'/g), 16)
         for (let mode of ['select', 'selectByPk', 'insert', 'insertBulk', 'save', 'del', 'delAll']) {
             assert.ok(src.indexOf(`return rejectIn('${mode}', err)`) >= 0, `${mode}之入口階段拒絕經rejectIn`)
@@ -392,33 +395,35 @@ describe('站點盤點(原始碼掃描, R22、R23)', function() {
     })
 
     it('chkReadable呼叫之全集(探針唯一出處為wsemi, 不自寫探針)', function() {
-        assert.strictEqual(count(src, /\bchkReadable\(/g), 7, 'WOrmReladb.mjs: readOpt、pickOpt、pickLoc、getOpt、isUnreadableData(2)、selectByPk')
+        assert.strictEqual(count(src, /\bchkReadable\(/g), 7, 'WOrmReladb.mjs: readOpt、pickOpt、pickLoc、snapOpt、isUnreadableData(2)、snapPk')
         assert.strictEqual(count(cv, /\bchkReadable\(/g), 0, 'cvFind.mjs: normPk不讀取物件、chkWf之strictPk於讀取處捕捉存取器拋錯, 不需探針')
         assert.strictEqual(count(gmt, /\bchkReadable\(/g), 1, 'genModelsByTabs.mjs: assertReadable')
         for (let s of [src, gmt]) {
             assert.ok(s.indexOf('import chkReadable from \'wsemi/src/chkReadable.mjs\'') >= 0)
         }
-        assert.strictEqual(count(src + cv + gmt, /probeReadable|isReadable/g), 0, '不自寫探針')
+        assert.strictEqual(count(src + cv + gmt, /probeReadable/g), 0, '不自寫探針')
     })
 
-    it('探針置於判斷函數回false之後: genModelsByTabs之3個iseobj/isestr站點', function() {
-        assert.ok(/if \(!isestr\(fd\)\) \{\n\s+assertReadable\(fd, 'fd'\)/.test(gmt))
+    it('探針置於判斷函數回false之後: genModelsByTabs之2個iseobj站點; fd由getLoc判定(R46)', function() {
+        assert.strictEqual(count(gmt, /fd = getLoc\('fd', fd, '\.\/models'\)/g), 1)
         assert.ok(/if \(!iseobj\(tabs\)\) \{\n\s+assertReadable\(tabs, 'tabs', \{ ownKeys: true \}\)/.test(gmt))
         assert.ok(/else \{\n\s+assertReadable\(t, 'tabs', \{ ownKeys: true \}\)/.test(gmt))
     })
 
     it('chkWf之strictPk: insert、insertBulk、save傳true, del不傳(第557項以前之行為不變)', function() {
-        assert.strictEqual(count(src, /chkWf\(isarr\(data\) \? data : \[data\], opt\.pk, true, true\)/g), 3)
-        assert.strictEqual(count(src, /chkWf\(isarr\(data\) \? data : \[data\], opt\.pk, false\)/g), 1)
+        assert.strictEqual(count(src, /assertRows\(data\)[^\n]*\n\s+let \w+ = chkWf\(Array\.isArray\(data\) \? data : \[data\], opt\.pk, true, true\)/g), 3)
+        assert.strictEqual(count(src, /chkWf\(Array\.isArray\(data\) \? data : \[data\], opt\.pk, false\)/g), 1)
     })
 
-    it('selectByPk: normPk判無效之後才以chkReadable分辨不可讀(物件或函數), 轉固定詞彙並經rejectIn; genModelsByDB: 展開option拋錯轉固定詞彙', function() {
-        assert.ok(/let r0 = normPk\(pk, 'any'\)\n\s+if \(r0\.kind !== 'ok'\) \{\n\s+if \(pk !== null && \(typeof pk === 'object' \|\| typeof pk === 'function'\) && chkReadable\(pk\) !== ''\) \{\n\s+return rejectIn\('selectByPk', ownErr\(getUnreadableMsg\('pk'\)\)\)\n\s+\}\n\s+return null/.test(src))
+    it('selectByPk: 主鍵可讀與否於呼叫當下判定(只及於物件與函數, R42), normPk判無效之後才取用, 不可讀者轉固定詞彙並經rejectIn; genModelsByDB: 展開option拋錯轉固定詞彙', function() {
+        assert.ok(/let r0 = normPk\(pk\.v, 'any'\)\n\s+if \(r0\.kind !== 'ok'\) \{\n\s+if \(!pk\.isReadable\) \{\n\s+return rejectIn\('selectByPk', ownErr\(getUnreadableMsg\('pk'\)\)\)\n\s+\}\n\s+return null/.test(src))
+        assert.ok(/isObj = pk !== null && \(typeof pk === 'object' \|\| typeof pk === 'function'\)\n\s+return \{ v: pk, isReadable: !isObj \|\| chkReadable\(pk\) === '' \}/.test(src))
         assert.ok(/\.\.\.option,\n\s+\}\n\s+\}\n\s+catch \(err\) \{\n\s+throw ownErr\(getUnreadableMsg\('option'\)\)/.test(src))
     })
 
-    it('getOpt: 容器不可讀 → option, 存取器拋錯 → option.<成員>(皆固定詞彙之ownErr)', function() {
-        assert.ok(/if \(chkReadable\(option\) !== ''\) \{\n\s+throw ownErr\(getUnreadableMsg\('option'\)\)\n\s+\}\n\s+throw ownErr\(getUnreadableMsg\(`option\.\$\{key\}`\)\)/.test(src))
+    it('snapOpt: 容器不可讀 → option, 存取器拋錯 → option.<成員>(皆固定詞彙之ownErr); 其錯誤由getOpt於取用時拋出', function() {
+        assert.ok(/r\[k\] = \{ err: ownErr\(getUnreadableMsg\(chkReadable\(option\) !== '' \? 'option' : `option\.\$\{k\}`\)\) \}\n\s+break/.test(src))
+        assert.ok(/let \{ v, err \} = option\[key\]\n\s+if \(err !== undefined\) \{\n\s+throw err/.test(src))
     })
 
 })

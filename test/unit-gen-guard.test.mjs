@@ -26,6 +26,7 @@ let EXPECTED_TEMPLATES = [
     ['genModelsByTabs', 'badTypes[0][0]', 1, 'num'],
     ['genModelsByTabs', 'badTypes[0][1]', 1, 'num'],
     ['genModelsByTabs', 'dir', 1, 'path'],
+    ['genModelsByTabs', 'err.message.slice(\'invalid opt.\'.length)', 1, 'const'], //getLoc之固定訊息, 不含所給之值
     ['genModelsByTabs', 'fd', 1, 'path'],
     ['genModelsByTabs', 'k', 1, 'num'],
     ['genModelsByTabs', 'k + 1', 1, 'num'],
@@ -61,6 +62,7 @@ let EXPECTED_BUILDERS = [
 
 //EXPECTED_IMPORTS, 匯入全集(新增匯入須審查; 不得匯入json5, 序列化只經./json5Text.mjs; 字串字面值之出口取自wsemi之cvJsStr.mjs、cvJsKey.mjs)
 let EXPECTED_IMPORTS = [
+    './chkStoreOpt.mjs',
     './isModelFileName.mjs',
     './json5Text.mjs',
     'lodash-es/each.js',

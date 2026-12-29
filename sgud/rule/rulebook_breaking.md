@@ -277,3 +277,26 @@
 | `genModelsByDB`:上述三鍵為建構之同名鍵所拒之名稱(以點、空白結尾,孤立代理;方言為 sqlite 時之 NUL、`':memory:'`) | 照收 → 同步拋出同一訊息,前綴為 `invalid option.<鍵>: ` |
 
 不變:有效設定下之一切結果與送出之語句、其他鍵之處置、`opt.url` 解析失敗之各訊息、`':memory:'` 與 `file:` 之處置。
+
+## 破壞性變更紀錄(2026-12-29;適用於 1.1.108 之後之版本;R41–R46)
+
+| 項目 | 改前 → 改後 |
+|---|---|
+| 多個監聽函數而其一拋錯(R41) | 其後之監聽函數不被呼叫 → 每個皆被呼叫 |
+| `async` 監聽函數之拒絕(R41) | 本套件不處置 → 輸出一次診斷 |
+| 呼叫後隨即改動 `find`、`option`、作為主鍵之物件(R42) | 於佇列等候者用改動後之內容 → 用呼叫當下之內容 |
+| `insert`、`insertBulk`、`save` 之批次含不是物件之元素(R44) | 引擎之 `TypeError`、存成只有主鍵之空列,或 `autoGenPk is false`;`save` 之其他筆照寫 → 整批 reject `invalid data[<索引>]: must be an object`,皆未寫入 |
+| 帶自訂標籤之單一物件(R44) | 沒有資料,或標籤為 `Array` 者當成陣列 → 有欄位者為一列 |
+| 原型上之存取器(R44) | 檢核時讀取 → 不呼叫,視為未帶 |
+| 他領域之 `ArrayBuffer`、`Date` 等(R44) | `BLOB` 欄存為文字 `[object ArrayBuffer]`、`insertBulk` 拒絕文字欄之 `Date` → 同本領域之值 |
+| 連續 `init()`,或持有實例時呼叫未給 `option.instance` 者(R43) | 關閉其一即令其他皆為已關閉;`useStable: false` 並行者可能留下開啟中之連線 → 各自獨立 |
+| `createStorage()` 與其他呼叫同時進行(R43) | 不排隊 → `useStable` 時排隊 |
+| model 檔存在而載入失敗(R45) | `need to use genModelsByDB, …` → `failed to load <cl>.<類型>` |
+| 行程內改寫 `js` model 檔(R45) | 沿用舊定義 → 內容不同即重新載入 |
+| `genModelsByTabs` 之 `fd` 給了而無效(R46) | 用預設 `./models` → 同步拋 `invalid fd: …` |
+| 相對之 `opt.fdModels`(R46) | 每次呼叫時解析 → 建構時解析 |
+| 未加密之 `sqlite://`(R36) | 拋 `invalid username or password in opt.url` → 照收 |
+| sqlite 未給精度之 `DECIMAL` 欄,條件或主鍵帶小數(R4、R8) | 拒絕 → 照收;mssql 不變 |
+| 字串類欄再存絕對值小於 0.0001 或逾 13 位之數字(R38) | 可能判為相同而不寫入 → 照常寫入 |
+
+不變:公開函數之名稱、引數與回傳形狀,事件之名稱與引數,診斷標籤,`[]`、`[null]` 為沒有資料,`del` 對沒有主鍵之元素為 `ok: 0`。

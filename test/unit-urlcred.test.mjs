@@ -286,6 +286,22 @@ describe('unit-urlcred', function() {
     })
 
 
+    it('S6 未加密之sqlite: 不解析帳密段, 沒有、只有分隔號、段數不合或含未編碼之保留字元者皆可讀寫; 加密者照舊須恰有帳號與密碼', async function() {
+        for (let [i, url] of ['sqlite://', 'sqlite://:', 'sqlite://a:b', 'sqlite://a', 'sqlite://a:b:c', 'sqlite://a@b@c', 'sqlite://a:b@c:d'].entries()) {
+            let w = mk({ url, storage: `${FD}/noparse${i}.sqlite` })
+            await w.createStorage()
+            assert.equal((await w.insert({ id: 'k1' })).n, 1, url)
+            assert.deepEqual((await w.select()).map((v) => v.id), ['k1'], url)
+        }
+        for (let url of ['sqlite://', 'sqlite://a', 'sqlite://a:b:c', 'sqlite://a@b@c']) {
+            assert.throws(() => mk({ url, useEncryption: true }), /^Error: invalid username or password in opt\.url/, url)
+        }
+        for (let useEncryption of [false, true]) { //只有方言名而沒有://者, 不論是否加密皆拒絕
+            assert.throws(() => mk({ url: 'sqlite', useEncryption }), /^Error: invalid username or password in opt\.url/)
+        }
+    })
+
+
     it('S6 未加密之sqlite: 值不解碼, 無法解碼者照常建構與讀寫', async function() {
         for (let [url, u, p] of [['sqlite://:', '', ''], ['sqlite://Zu%40r9:Zp%40W7', 'Zu%40r9', 'Zp%40W7'], ['sqlite://Zur9:Zp%', 'Zur9', 'Zp%'], ['sqlite://Zur9:Zp%00@:', 'Zur9', 'Zp%00']]) {
             assert.deepEqual((await credOf({ url })).slice(0, 2).map((v) => v || ''), [u, p])
@@ -357,6 +373,18 @@ describe('unit-urlcred', function() {
                 })
             })
         }
+
+        it('genTransaction於開啟交易失敗: 以遮罩後之原錯誤reject, 實例仍可關閉', async function() {
+            await run(Infinity, async ({ w, storage }) => {
+                let instance = await w.init()
+                instance.mds.tcred.sequelize.transaction = async () => {
+                    throw new Sequelize.DatabaseError(new Error(`boom ${PW}`))
+                }
+                chkErr(await settle(w.genTransaction()))
+                await instance.close()
+                fs.rmSync(storage, { force: true })
+            })
+        })
 
         it('關閉失敗: 仍以原錯誤reject, 診斷輸出恰一則且不含憑證', async function() {
             let oldClose = Sequelize.prototype.close

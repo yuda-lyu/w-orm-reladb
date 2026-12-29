@@ -150,7 +150,7 @@ describe('MSSQL連線預設加密之依賴與站點盤點(R21)', function() {
     describe('R21-8 測試設定之encrypt:false須註明原因, 且僅限對照案', function() {
 
         let MARK = /R21-8 encrypt:false:/
-        let ALLOWED = ['api-tdsencrypt.test.mjs', 'api-tdsencrypt-real.mjs'] //僅此二檔得對驅動顯式encrypt:false(皆為對照案: 證明偵測器有效、證明查詢能分辨加密與否)
+        let ALLOWED = ['api-tdsencrypt.test.mjs', 'api-tdsencrypt-real.mjs', 'api-connfail.test.mjs'] //僅此三檔得對驅動顯式encrypt:false(前二者為對照案: 證明偵測器有效、證明查詢能分辨加密與否; 第三者之假伺服器不實作加密)
 
         //scan, 回傳(檔內)以程式碼設定encrypt:false且其行與前3行皆無註明標記者
         let scan = (raw) => {
@@ -172,7 +172,7 @@ describe('MSSQL連線預設加密之依賴與站點盤點(R21)', function() {
             assert.deepStrictEqual(bads, [])
         })
 
-        it('encrypt:false只出現於對照案之測試檔(api-tdsencrypt.test.mjs、api-tdsencrypt-real.mjs)', function() {
+        it('encrypt:false只出現於對照案之測試檔(api-tdsencrypt.test.mjs、api-tdsencrypt-real.mjs、api-connfail.test.mjs)', function() {
             let bads = files.filter((f) => !ALLOWED.includes(path.basename(f)) && strip(fs.readFileSync(`./test/${f}`, 'utf8')).some((l) => /\bencrypt\s*:\s*false\b/.test(l)))
             assert.deepStrictEqual(bads, [])
         })

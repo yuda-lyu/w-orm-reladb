@@ -13,6 +13,7 @@ import { definePkGivenSuites } from './api-pkgiven.mjs'
 import { definePkOwnSuites } from './api-pkown.mjs'
 import { defineConstraintSuites } from './api-constraint.mjs'
 import { defineRowInputSuites } from './api-rowinput.mjs'
+import { defineCallSnapSuites } from './api-callsnap.mjs'
 import { defineConnErrSuites } from './api-connerr.mjs'
 import { defineTdsEncryptRealSuites } from './api-tdsencrypt-real.mjs'
 import { defineUrlCredRealSuites } from './api-urlcred-real.mjs'
@@ -226,6 +227,7 @@ definePkGivenSuites('mssql', getOpt)
 definePkOwnSuites('mssql', getOpt)
 defineConstraintSuites('mssql', getOpt, { waitBlocked })
 defineRowInputSuites('mssql', getOpt)
+defineCallSnapSuites('mssql', getOpt)
 defineConnErrSuites('mssql', getOpt, { kill: killSessions, sleepSql: `WAITFOR DELAY '00:00:30'` })
 defineTdsEncryptRealSuites('mssql', getOpt, { encInfo, getDirect: () => ({ host: ctHost, port: ctPort, username: 'username', password: 'password', database: 'worm' }) })
 defineUrlCredRealSuites('mssql', getOpt, { getAdmin: () => ({ host: ctHost, port: ctPort, username: 'sa', password: saPassword }) })

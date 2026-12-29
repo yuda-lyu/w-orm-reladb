@@ -133,11 +133,13 @@ describe('原始碼盤點(R17、R-DIAG-01)', function() {
         assert.deepStrictEqual(code.match(/\bgetErrMsg\(.*$/gm).sort(), [
             'getErrMsg(err, isOwnErr(err))', //getRowErr: 只有固定詞彙不再遮罩(位元組值不可存入者, R39)
             'getErrMsg(err))', //outErr: 交出遮罩後之副本時, 記下原值之文字供emitError使用
-            'getErrMsg(err, isstr(err) || isOwnErr(err)))', //emitError: 只有已處置之文字與固定詞彙不再遮罩
+            'getErrMsg(err, isstr(err) || isOwnErr(err))], { funError })', //emitError: 只有已處置之文字與固定詞彙不再遮罩
             'getErrMsg(err, own = false) {',
             'getErrMsg(err.parent)', //getRowErr
         ].sort())
-        assert.strictEqual(code.split('.emit(\'error\'').length - 1, 1, 'error事件只由emitError發出')
+        assert.strictEqual(code.split('evEmit(ee, \'error\', ').length - 1, 1, 'error事件只由emitError發出')
+        assert.strictEqual(code.split('evEmit(ee, \'change\', ').length - 1, 1, 'change事件只由emitChange發出')
+        assert.strictEqual((code.match(/\bemit\(/g) || []).length, 0, '不直接以emit發送(R41)')
 
         //寫入途中所發之逐筆事件, 數據皆由evRow取獨立之複本(R39之12.); 寫入結束後所發者之數據為data
         let evs = [...code.matchAll(/emit(Error|Change)\('(\w+)', (\w+)/g)].map((v) => `${v[1]} ${v[2]} ${v[3]}`)
@@ -187,12 +189,12 @@ describe('原始碼盤點(R17、R-DIAG-01)', function() {
             'throw diag.err(err)',
             'throw diag.err(err)',
         ].sort())
-        //throw new Error只留建構期之同步檢查(throwUrlErr、sqlite之opt.storage之NUL與:memory:〔chkStorageSqlite, R20, 第213項; genModelsByDB亦用之而改以ownErr重拋〕共2處〔opt名稱之檢核在chkStoreOpt.mjs, R40〕, 加opt容器與成員不可讀之3處〔readOpt之2、pickOpt之1, 第557項, R23; 第1204項V11由chkOptReadable併為pickOpt〕), 其餘本套件錯誤以ownErr登記; 其他throw為重拋(err、si.err)或diag.err;
+        //throw new Error只留建構期之同步檢查(throwUrlErr、sqlite之opt.storage之NUL與:memory:〔chkStorageSqlite, R20, 第213項; genModelsByDB亦用之而改以ownErr重拋〕共2處〔opt名稱之檢核在chkStoreOpt.mjs, R40〕, 加opt容器與成員不可讀之3處〔readOpt之2、pickOpt之1, 第557項, R23; 第1204項V11由chkOptReadable併為pickOpt〕), 其餘本套件錯誤以ownErr登記; 其他throw為重拋(err、si.err, 與呼叫當下檢核條件所得之find.err)或diag.err;
         //cvBytesErr為insert、insertBulk之寫入處各1: 位元組值不可存入者為ownErr, 其他錯誤原樣重拋(R39)
         assert.deepStrictEqual(thr.filter((v) => v === 'new Error(').length, 5)
         assert.deepStrictEqual(thr.filter((v) => v === 'cvBytesErr(').length, 2)
         assert.strictEqual(lines.filter((v) => /return r === undefined \? err : ownErr\(/.test(v)).length, 1)
-        assert.ok(thr.every((v) => ['new Error(', 'ownErr(', 'diag.err(', 'err', 'si.err', 'cvBytesErr('].indexOf(v) >= 0), thr.join('|'))
+        assert.ok(thr.every((v) => ['new Error(', 'ownErr(', 'diag.err(', 'err', 'si.err', 'find.err', 'cvBytesErr('].indexOf(v) >= 0), thr.join('|'))
         let cv = src('cvFind.mjs')
         assert.strictEqual(cv.filter((v) => /throw new Error\(/.test(v)).length, 0, 'cvFind之錯誤須以ownErr登記')
         assert.strictEqual(cv.filter((v) => /throw ownErr\(/.test(v)).length, 3)

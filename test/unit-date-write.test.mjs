@@ -257,12 +257,19 @@ describe('R12 寫入側DATE範圍: genDateChecker(attrs)(rec) 回傳第一個範
         assert.strictEqual(chk({ 'zzz': new Date(8.64e15), 'd.x': new Date(8.64e15) }), null)
     })
 
-    it('數據欄位自原型鏈繼承者亦讀取檢核(保守: 各寫入函數只寫自有欄位, 檢核仍含繼承者)', function() {
-        let rec = Object.create({ d: new Date(8.64e15) })
-        assert.strictEqual(chk(rec), 'd')
-        let ok = Object.create({ d: new Date(0) })
-        assert.strictEqual(chk(ok), null)
-        assert.ok(!Object.prototype.hasOwnProperty.call(ok, 'd'), '原型鏈屬性只讀不換')
+    it('只檢核自有可列舉之欄位: 繼承者與自有不可列舉者不寫入, 亦不讀取(R44)', function() {
+        let hit = 0
+        let proto = {
+            get d() {
+                hit++
+                return new Date(8.64e15)
+            },
+        }
+        assert.strictEqual(chk(Object.create(proto)), null)
+        assert.strictEqual(chk(Object.create({ d: new Date(8.64e15) })), null)
+        assert.strictEqual(chk(Object.defineProperty({}, 'd', { value: new Date(8.64e15), enumerable: false })), null)
+        assert.strictEqual(hit, 0)
+        assert.strictEqual(chk(Object.assign(Object.create({ x: 1 }), { d: new Date(8.64e15) })), 'd', '對照: 自有欄位照檢')
     })
 
     it('無日期欄之model或未給attrs: 一律回傳null', function() {

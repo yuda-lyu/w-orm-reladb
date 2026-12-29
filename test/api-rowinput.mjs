@@ -601,6 +601,17 @@ export function defineRowInputSuites(label, getOpt) {
                     assert.deepEqual(Object.keys(row), ['id', 'cents', 'up', 'body', 'pair'], '呼叫端之物件不變')
                 })
 
+                it(`${name}之新增: 只有一個值為undefined之欄, 且該欄有自訂setter者亦同`, async function() {
+                    let { w, cs } = ws.riset
+                    let id = newId()
+                    globalThis.__rowinputSets = []
+                    let row = { id, cents: undefined, up: 'a' }
+                    await w[name]([row], cs)
+                    assert.deepEqual(globalThis.__rowinputSets.filter((v) => v[1] === undefined), [])
+                    assert.deepEqual(await rowOf('riset', id), { id, cents: null, up: 'A', body: null }) //cents之setter收到undefined者會存-1
+                    assert.deepEqual(Object.keys(row), ['id', 'cents', 'up'], '呼叫端之物件不變')
+                })
+
                 it(`${name}: 主鍵為undefined者視為未帶主鍵`, async function() {
                     let { w, cs } = ws.rirow
                     let nm = `undef-pk-${name}`
@@ -1633,10 +1644,11 @@ export function defineRowInputSuites(label, getOpt) {
 
             }
 
-            it('訂閱函數所得之數據為複本而內容相同: 含巢狀值; 複製時拋錯者該事件之數據為null, 結果與其他事件不變', async function() {
+            it('訂閱函數所得之數據為複本而內容相同: 含巢狀值; 列之自有存取器於呼叫當下讀取一次而成為資料, 其後拋錯不影響事件與結果', async function() {
                 let { w, cs } = ws.ribin
                 let isBad = false
                 let row = new Tag({ id: newId(), dat: Buffer.from('a') })
+                let id = row.id
                 Object.defineProperty(row, 'zz', {
                     get() {
                         if (isBad) {
@@ -1652,10 +1664,10 @@ export function defineRowInputSuites(label, getOpt) {
                     isBad = true
                 }, () => w.save([{ id: 'a', dat: Buffer.from('a'), zz: { a: [1, { b: 2 }] } }, row], cs))
                 assert.deepEqual(r.map((v) => v.ok), [0, 0])
-                assert.deepEqual(got, [[{ id: 'a', dat: Buffer.from('a'), zz: { a: [1, { b: 2 }] } }], null])
+                assert.deepEqual(got.map(([v]) => ({ ...v })), [{ id: 'a', dat: Buffer.from('a'), zz: { a: [1, { b: 2 }] } }, { id, dat: Buffer.from('a'), zz: 1 }])
             })
 
-            it('沒有訂閱函數時不複製: 該列之存取器較有訂閱函數時少讀取一次', async function() {
+            it('列之自有存取器恰讀取一次, 不論有無訂閱函數(R44)', async function() {
                 let { w, cs } = ws.ribin
                 let ns = []
                 for (let listener of [() => {}, null]) {
@@ -1671,7 +1683,7 @@ export function defineRowInputSuites(label, getOpt) {
                     assert.deepEqual(r.map((v) => v.nInserted), [1])
                     ns.push(n)
                 }
-                assert.equal(ns[0] - ns[1], 1)
+                assert.deepEqual(ns, [1, 1])
             })
 
             it('del之逐筆error事件之訂閱函數改動所得之數據, 不影響最後之change事件', async function() {

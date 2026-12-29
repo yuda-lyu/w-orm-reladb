@@ -29,7 +29,7 @@
 <nav >
     
     
-    <h2><a href="index.html">Home</a></h2><h3>Classes</h3><ul><li><a href="WOrmReladb.html">WOrmReladb</a><ul class='methods'><li data-type='method'><a href="WOrmReladb.html#.closeSequelize">closeSequelize</a></li><li data-type='method'><a href="WOrmReladb.html#.createStorage">createStorage</a></li><li data-type='method'><a href="WOrmReladb.html#.del">del</a></li><li data-type='method'><a href="WOrmReladb.html#.delAll">delAll</a></li><li data-type='method'><a href="WOrmReladb.html#.genModelsByDB">genModelsByDB</a></li><li data-type='method'><a href="WOrmReladb.html#.genModelsByTabs">genModelsByTabs</a></li><li data-type='method'><a href="WOrmReladb.html#.genTransaction">genTransaction</a></li><li data-type='method'><a href="WOrmReladb.html#.initSequelize">initSequelize</a></li><li data-type='method'><a href="WOrmReladb.html#.insert">insert</a></li><li data-type='method'><a href="WOrmReladb.html#.insertBulk">insertBulk</a></li><li data-type='method'><a href="WOrmReladb.html#.save">save</a></li><li data-type='method'><a href="WOrmReladb.html#.select">select</a></li><li data-type='method'><a href="WOrmReladb.html#.selectByPk">selectByPk</a></li></ul></li></ul><h3>Global</h3><ul><li><a href="global.html#chkPkWf">chkPkWf</a></li><li><a href="global.html#chkWf">chkWf</a></li><li><a href="global.html#cvFind">cvFind</a></li><li><a href="global.html#genDateChecker">genDateChecker</a></li><li><a href="global.html#genModelsByTabs">genModelsByTabs</a></li><li><a href="global.html#getColKind">getColKind</a></li><li><a href="global.html#getColScale">getColScale</a></li><li><a href="global.html#importModels">importModels</a></li><li><a href="global.html#inDateRange">inDateRange</a></li><li><a href="global.html#isKindOk">isKindOk</a></li><li><a href="global.html#normPk">normPk</a></li><li><a href="global.html#toFloating">toFloating</a></li></ul>
+    <h2><a href="index.html">Home</a></h2><h3>Classes</h3><ul><li><a href="WOrmReladb.html">WOrmReladb</a><ul class='methods'><li data-type='method'><a href="WOrmReladb.html#.createStorage">createStorage</a></li><li data-type='method'><a href="WOrmReladb.html#.del">del</a></li><li data-type='method'><a href="WOrmReladb.html#.delAll">delAll</a></li><li data-type='method'><a href="WOrmReladb.html#.genModelsByDB">genModelsByDB</a></li><li data-type='method'><a href="WOrmReladb.html#.genModelsByTabs">genModelsByTabs</a></li><li data-type='method'><a href="WOrmReladb.html#.genTransaction">genTransaction</a></li><li data-type='method'><a href="WOrmReladb.html#.initSequelize">initSequelize</a></li><li data-type='method'><a href="WOrmReladb.html#.insert">insert</a></li><li data-type='method'><a href="WOrmReladb.html#.insertBulk">insertBulk</a></li><li data-type='method'><a href="WOrmReladb.html#.save">save</a></li><li data-type='method'><a href="WOrmReladb.html#.select">select</a></li><li data-type='method'><a href="WOrmReladb.html#.selectByPk">selectByPk</a></li></ul></li></ul><h3>Global</h3><ul><li><a href="global.html#chkPkWf">chkPkWf</a></li><li><a href="global.html#chkWf">chkWf</a></li><li><a href="global.html#cvFind">cvFind</a></li><li><a href="global.html#genDateChecker">genDateChecker</a></li><li><a href="global.html#genModelsByTabs">genModelsByTabs</a></li><li><a href="global.html#getColKind">getColKind</a></li><li><a href="global.html#getColScale">getColScale</a></li><li><a href="global.html#importModels">importModels</a></li><li><a href="global.html#inDateRange">inDateRange</a></li><li><a href="global.html#isKindOk">isKindOk</a></li><li><a href="global.html#normPk">normPk</a></li><li><a href="global.html#toFloating">toFloating</a></li></ul>
     
 </nav>
 
@@ -105,19 +105,26 @@ del該筆ok為0並附invalid data[索引].主鍵欄，不得刪除庫內與繼�
 七函數之option(invalid option、invalid option.&lt;成員&gt;)、data(invalid data)、selectByPk之pk(invalid pk)為reject，error事件恰一次且data為null，不連線、不寫入；genModelsByDB之option與genModelsByTabs之fd、tabs、opt同步throw。
 可讀而型別不符者行為不變(建構用預設，決定儲存位置之設定除外、data為5/字串/null/{}/[]回空結果、selectByPk回null)；data內之id屬性、列之成員或陣列元素本身為不可讀之值(或無法複製者，如原型為null之Date、過深之巢狀)於複製階段即失敗，
 與data本身不可讀同一通道與詞彙(invalid data: must be a readable value，reject且error事件恰一次、data為null，資料庫不變；複製處不分辨頂層或巢狀、不可讀或無法複製)。
-複製之後才讀取之原型存取器與繼承之存取器等所拋之外來錯誤，屬診斷出口(經遮罩之外來錯誤)而不轉為上述固定詞彙(已知限制，見R23)</p>
+只看自有可列舉之欄位，原型上之存取器不執行，其會拋錯者不影響操作(R44)</p>
 <p>注意: 建構時opt只讀不寫(第1204項, V9)：不新增、不改動、不刪除呼叫端opt之任何鍵(凍結、封存、禁止擴充、只有getter之鍵與Proxy之set陷阱皆不影響建構)；各鍵恰讀取一次(存取器不被多讀)，
 業務鍵(url至useEncryption)先於診斷選項(logDetail、funLog)讀取(V11)</p>
 <p>注意: sqlite加密(opt.useEncryption)之PRAGMA key為opt.url內之帳號與密碼解碼後之值，含單引號時，以兩個單引號轉義(第1204項, RD4)，不再使指令斷裂</p>
 <p>注意: 寫入函數(insert、insertBulk、save、del、delAll)與createStorage於資料庫操作完成後之關閉連線失敗，不改變已確定之結果，只輸出診斷(sequelize close failed)，不發出error事件；操作本身失敗者仍以原錯誤reject(R34)。
 select、selectByPk與呼叫端自行關閉實例者，關閉失敗仍為reject</p>
-<p>注意: change事件所帶之結果為複本，訂閱函數改寫時不影響呼叫端所得之回傳值(R35)</p></li></ul></dd>
+<p>注意: change事件於操作整批成功後發出，含0筆異動者，實際筆數看res；所帶之結果為複本，訂閱函數改寫時不影響呼叫端所得之回傳值(R35)</p>
+<p>注意: 每個訂閱函數皆被呼叫；訂閱函數同步拋錯或其回傳之Promise被拒絕者，各輸出診斷一次(change handler threw、error handler threw)，不影響操作之結果與其他訂閱函數，亦不成為未處理之拒絕(R41)</p>
+<p>注意: 各函數之引數於呼叫當下即取快照(R42)：data、find與pk為深層複本，option只複製第一層(option.instance與option.transaction仍為所給之物件)，呼叫後改動原物件不影響該次操作，不論是否在佇列中等候</p>
+<p>注意: 每次init()、createStorage()與各函數自行初始化者，各自持有自己之連線(R43)：close()只關閉自己之實例且可重複呼叫；不給option.instance之呼叫不影響以init()取得之實例。以已關閉之實例呼叫各函數者整批reject</p>
+<p>注意: 一列為自有可列舉欄位之物件(含類別實例與無原型物件)，是否為陣列只看Array.isArray(R44)：insert、insertBulk、save之陣列內有不是物件之元素(null、數字、字串、陣列、Date、Map等)者，先於任何寫入整批reject，
+訊息為invalid data[索引]: must be an object(索引最小之一筆)，error事件恰一次，與opt.autoGenPk無關；del之該筆ok為0。[]與唯一元素為null者為沒有資料，回空結果</p>
+<p>注意: opt.useStable為true時，model之hook、setter、驗證函數內不得等待本套件任何物件之函數(select、save等)：佇列一次執行一件，該函數須等目前之操作結束，目前之操作又等該hook，兩者皆不會完成。
+hook內須查詢或寫入資料庫者，以hook所得之options.transaction直接使用sequelize之model；不等待其結果者(如於change訂閱函數內呼叫select)不受影響</p></li></ul></dd>
     
 
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line233">line 233</a>
+        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line260">line 260</a>
     </li></ul></dd>
     
 
@@ -289,7 +296,7 @@ select、selectByPk與呼叫端自行關閉實例者，關閉失敗仍為reject<
                 </td>
             
 
-            <td class="description last"><p>輸入連接資料庫字串，資料庫可選'mssql'、'sqlite'、'mysql'、'mariadb'、'postgres'，undefined與null為未給，給了而不是有內容之字串者建構時拋出Error('invalid opt.url: must be a non-empty string')，預設'mssql://username:password@localhost:1433'。埠號須為1至65535之整數(sqlite不檢)。帳號與密碼各以百分比編碼書寫(即encodeURIComponent(帳號)、encodeURIComponent(密碼)；純英數者不變)，本套件解碼後使用，主機與埠不解碼：密碼含@、:、/等字元者須編碼，含%者寫為%25；無法解碼、解碼後含NUL、帳號密碼與主機之間以外另有@(加密之sqlite無主機，故不得有@)、或資料庫種類之後另有://者，建構時拋出Error(訊息前綴invalid username or password in opt.url)。未加密之sqlite不使用帳密，不檢亦不解碼(R36)。格式不合者建構時拋出Error(訊息前綴如invalid host in opt.url、invalid port in opt.url)，訊息內回顯之url只含scheme：scheme為上列五者之一時為'<scheme>://<em><strong>'，其餘(含無://者)整段為</strong></em>，不回顯主機、帳號與密碼(wsemi之maskDiagUrl)</p></td>
+            <td class="description last"><p>輸入連接資料庫字串，資料庫可選'mssql'、'sqlite'、'mysql'、'mariadb'、'postgres'，undefined與null為未給，給了而不是有內容之字串者建構時拋出Error('invalid opt.url: must be a non-empty string')，預設'mssql://username:password@localhost:1433'。埠號須為1至65535之整數(sqlite不檢)。帳號與密碼各以百分比編碼書寫(即encodeURIComponent(帳號)、encodeURIComponent(密碼)；純英數者不變)，本套件解碼後使用，主機與埠不解碼：密碼含@、:、/等字元者須編碼，含%者寫為%25；無法解碼、解碼後含NUL、帳號密碼與主機之間以外另有@(加密之sqlite無主機，故不得有@)、或資料庫種類之後另有://者，建構時拋出Error(訊息前綴invalid username or password in opt.url)。未加密之sqlite不使用帳密，不檢亦不解碼，寫為'sqlite://'即可(R36)。格式不合者建構時拋出Error(訊息前綴如invalid host in opt.url、invalid port in opt.url)，訊息內回顯之url只含scheme：scheme為上列五者之一時為'<scheme>://<em><strong>'，其餘(含無://者)整段為</strong></em>，不回顯主機、帳號與密碼(wsemi之maskDiagUrl)</p></td>
         </tr>
 
     
@@ -489,7 +496,7 @@ select、selectByPk與呼叫端自行關閉實例者，關閉失敗仍為reject<
                 </td>
             
 
-            <td class="description last"><p>輸入資料表設定檔所在資料夾字串，undefined與null為未給，給了而不是有內容之字串者建構時拋出Error('invalid opt.fdModels: must be a non-empty string')，任一段以點結尾者亦拋出(invalid opt.fdModels: must not end with a dot)，預設'./models'</p></td>
+            <td class="description last"><p>輸入資料表設定檔所在資料夾字串，undefined與null為未給，給了而不是有內容之字串者建構時拋出Error('invalid opt.fdModels: must be a non-empty string')，任一段以點結尾者亦拋出(invalid opt.fdModels: must not end with a dot)，預設'./models'。於建構時解析為絕對路徑，其後變更工作目錄不影響(R46)</p></td>
         </tr>
 
     
@@ -769,7 +776,7 @@ select、selectByPk與呼叫端自行關閉實例者，關閉失敗仍為reject<
                 </td>
             
 
-            <td class="description last"><p>輸入是否使用穩定模式，使用佇列管理同時只能進行一種操作故會犧牲效能，sqlite需開啟穩定模式才不會有非預期錯誤，型別為布林值，預設true</p></td>
+            <td class="description last"><p>輸入是否使用穩定模式，使用佇列管理同時只能進行一種操作故會犧牲效能，sqlite需開啟穩定模式才不會有非預期錯誤，型別為布林值，預設true。佇列為同一行程內全部實例共用，createStorage亦經佇列；init、genTransaction、genModelsByDB、genModelsByTabs不經佇列</p></td>
         </tr>
 
     
@@ -850,114 +857,6 @@ select、selectByPk與呼叫端自行關閉實例者，關閉失敗仍為reject<
 
     
 
-    <h4 class="name" id=".closeSequelize"><span class="type-signature type-signature-async, static">(async, static) </span>closeSequelize<span class="signature">()</span><span class="type-signature"> &rarr; {Promise}</span></h4>
-
-    
-
-
-
-
-<dl class="details">
-    
-    <dt class="tag-description">Description:</dt>
-    <dd class="tag-description"><ul class="dummy"><li><p>關閉sequelize</p></li></ul></dd>
-    
-
-    
-    <dt class="tag-source">Source:</dt>
-    <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line1607">line 1607</a>
-    </li></ul></dd>
-    
-
-    
-
-    
-
-    
-
-    
-
-    
-
-    
-
-    
-
-    
-
-    
-
-    
-
-    
-
-    
-
-    
-
-    
-
-    
-</dl>
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-<h5 class="h5-returns">Returns:</h5>
-
-        
-<div class="param-desc">
-    <p>回傳Promise，resolve代表關閉成功，reject回傳錯誤訊息</p>
-</div>
-
-
-
-<dl class="param-type">
-    <dt>
-        Type
-    </dt>
-    <dd>
-        
-<span class="param-type">Promise</span>
-
-
-
-    </dd>
-</dl>
-
-    
-
-
-
-        
-            
-
-    
-
     <h4 class="name" id=".createStorage"><span class="type-signature type-signature-async, static">(async, static) </span>createStorage<span class="signature">()</span><span class="type-signature"> &rarr; {Promise}</span></h4>
 
     
@@ -968,13 +867,14 @@ select、selectByPk與呼叫端自行關閉實例者，關閉失敗仍為reject<
 <dl class="details">
     
     <dt class="tag-description">Description:</dt>
-    <dd class="tag-description"><ul class="dummy"><li><p>創建sqlite資料庫檔案</p></li></ul></dd>
+    <dd class="tag-description"><ul class="dummy"><li><p>創建sqlite資料庫檔案</p>
+<p>註: opt.useStable為true時經佇列執行，可與其他函數同時呼叫(R43)</p></li></ul></dd>
     
 
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line3195">line 3195</a>
+        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line3283">line 3283</a>
     </li></ul></dd>
     
 
@@ -1097,7 +997,7 @@ select、selectByPk與呼叫端自行關閉實例者，關閉失敗仍為reject<
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line2827">line 2827</a>
+        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line2913">line 2913</a>
     </li></ul></dd>
     
 
@@ -1445,7 +1345,7 @@ sequelize之Op Symbol、RegExp值、陣列值(請改用$in)、欄位層$and/$or�
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line3072">line 3072</a>
+        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line3158">line 3158</a>
     </li></ul></dd>
     
 
@@ -1785,7 +1685,7 @@ option.fdModels之任一段以點結尾者為must not end with a dot；option.st
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line3256">line 3256</a>
+        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line3344">line 3344</a>
     </li></ul></dd>
     
 
@@ -2423,13 +2323,14 @@ option.fdModels之任一段以點結尾者為must not end with a dot；option.st
 型別名須為sequelize之DataTypes之鍵(如STRING、INTEGER、'DOUBLE PRECISION'；不接受STRING(100)、DataTypes.STRING等寫法)，表名須可作為檔名(wsemi之isFileName，且不含孤立代理碼元)：
 有任一不合者整批同步throw固定詞彙(invalid type: not a sequelize DataTypes name、invalid table name: not usable as a file name，含筆數與首個序號、no model file written，不回顯名稱與型別名)，先於建立資料夾與寫出任何檔案</p>
 <p>建立資料夾失敗同步throw invalid fd: can not create the folder(不寫任何檔)；某檔寫出失敗則先記錄診斷輸出再同步throw can not write model file (file 第幾個 of 共幾個, 其前已寫出幾個)，已寫出者不回復、其後之表不寫(前版只記錄而繼續，呼叫端無從得知)，訊息不含路徑與系統錯誤原文</p>
+<p>fd為undefined或null者為未給而用預設；給了而不是有內容之字串(空字串、數字、物件等)、含孤立代理字元、任一段以點結尾者，於建立資料夾之前同步throw固定詞彙invalid fd: must be a non-empty string、string contains lone surrogate、must not end with a dot(R46)</p>
 <p>fd、tabs、tabs內之欄位型別與opt不可讀(已撤銷之Proxy、Symbol.toStringTag或ownKeys陷阱拋錯之物件，或成員為存取器而拋錯者)時，於建立資料夾與寫出任何檔案之前同步throw固定詞彙invalid fd、invalid tabs、invalid opt、invalid opt.type: must be a readable value(不含原例外文字；第557項, R23)，不被當成未給而寫入預設資料夾，亦不把不可讀之值當型別字串寫入models檔</p></li></ul></dd>
     
 
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line3348">line 3348</a>
+        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line3438">line 3438</a>
     </li></ul></dd>
     
 
@@ -2538,7 +2439,7 @@ option.fdModels之任一段以點結尾者為must not end with a dot；option.st
                 </td>
             
 
-            <td class="description last"><p>輸入models儲存的資料夾名稱字串，預設'./models'</p></td>
+            <td class="description last"><p>輸入models儲存的資料夾名稱字串，未給(undefined、null)者為預設'./models'，給了而無效者同步throw</p></td>
         </tr>
 
     
@@ -2728,13 +2629,14 @@ option.fdModels之任一段以點結尾者為must not end with a dot；option.st
 <dl class="details">
     
     <dt class="tag-description">Description:</dt>
-    <dd class="tag-description"><ul class="dummy"><li><p>產生交易transaction狀態物件，當使用transaction時資料庫會上鎖，只能供調用的連線操作處理</p></li></ul></dd>
+    <dd class="tag-description"><ul class="dummy"><li><p>產生交易transaction狀態物件，當使用transaction時資料庫會上鎖，只能供調用的連線操作處理</p>
+<p>註: 開於最近一次init()所得而尚未關閉之實例(R43)，須與該實例一併傳入各函數；沒有此種實例者reject(invalid sequelize)</p></li></ul></dd>
     
 
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line1643">line 1643</a>
+        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line1725">line 1725</a>
     </li></ul></dd>
     
 
@@ -2837,13 +2739,14 @@ option.fdModels之任一段以點結尾者為must not end with a dot；option.st
     
     <dt class="tag-description">Description:</dt>
     <dd class="tag-description"><ul class="dummy"><li><p>初始化sequelize</p>
-<p>註: 初始化失敗(建構、加密設定、整理models等拋錯)者只關閉本次所建之實例並還原sequelize，呼叫端先前以本函數取得之實例與同時進行之其他呼叫皆不受影響；匯入model失敗者不拋錯而以回傳之err交出，其實例由呼叫本函數者關閉</p></li></ul></dd>
+<p>註: 每次呼叫各自建立並持有自己之實例(R43)：所得之close只關閉該實例，可重複呼叫，不影響其他實例與同時進行之其他呼叫；關閉後以該實例呼叫各函數者整批reject
+註: 初始化失敗(建構、加密設定、整理models等拋錯)者只關閉本次所建之實例；匯入model失敗者不拋錯而以回傳之err交出，其實例由呼叫本函數者關閉</p></li></ul></dd>
     
 
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line1453">line 1453</a>
+        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line1526">line 1526</a>
     </li></ul></dd>
     
 
@@ -2978,7 +2881,7 @@ option.fdModels之任一段以點結尾者為must not end with a dot；option.st
 
         
 <div class="param-desc">
-    <p>回傳Promise，resolve代表關閉成功，reject回傳錯誤訊息</p>
+    <p>回傳Promise，resolve回傳實例物件{mds,err,close}，close為關閉該實例之函數，reject回傳錯誤訊息</p>
 </div>
 
 
@@ -3064,7 +2967,7 @@ hook於其上設定之自訂屬性呼叫端亦讀不到；save、del、delAll，
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line1999">line 1999</a>
+        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line2082">line 2082</a>
     </li></ul></dd>
     
 
@@ -3451,7 +3354,7 @@ mssql因綁定參數數量上限會由驅動層自動拆為多語句送出，實
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line2219">line 2219</a>
+        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line2303">line 2303</a>
     </li></ul></dd>
     
 
@@ -3802,7 +3705,7 @@ data或option不可讀者整批reject(invalid data: must be a readable value、i
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line2656">line 2656</a>
+        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line2741">line 2741</a>
     </li></ul></dd>
     
 
@@ -4187,7 +4090,7 @@ sequelize之Op Symbol、RegExp值、陣列值(請改用$in)、欄位層$and/$or�
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line1691">line 1691</a>
+        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line1774">line 1774</a>
     </li></ul></dd>
     
 
@@ -4523,7 +4426,7 @@ sequelize之Op Symbol、RegExp值、陣列值(請改用$in)、欄位層$and/$or�
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line1811">line 1811</a>
+        <a href="WOrmReladb.mjs.html">WOrmReladb.mjs</a>, <a href="WOrmReladb.mjs.html#line1894">line 1894</a>
     </li></ul></dd>
     
 
@@ -4849,7 +4752,7 @@ sequelize之Op Symbol、RegExp值、陣列值(請改用$in)、欄位層$and/$or�
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Mon Dec 28 2026 07:46:59 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Tue Dec 29 2026 11:57:17 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>

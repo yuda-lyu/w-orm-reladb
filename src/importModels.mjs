@@ -7,6 +7,8 @@ import isBoolean from 'lodash-es/isBoolean.js'
 import genPm from 'wsemi/src/genPm.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
 import isobj from 'wsemi/src/isobj.mjs'
+import isfun from 'wsemi/src/isfun.mjs'
+import fsIsFile from 'wsemi/src/fsIsFile.mjs'
 import setOwnKey from 'wsemi/src/setOwnKey.mjs'
 import requireModel from './requireModel.js'
 import isModelFileName from './isModelFileName.mjs'
@@ -127,6 +129,7 @@ function readJsonModel(fn, sequelize, pk) {
  * @param {String} [opt.type='js'] 輸入資料表設定檔類型字串，可有'js'、'json'
  * @param {Boolean} [opt.sync=false] 輸入是否將models資料同步至資料庫
  * @param {String} [opt.pk='id'] 輸入主鍵欄名字串，僅於model完全沒有主鍵設定而有該欄時補為主鍵
+ * @param {Function} [opt.onLoadErr] 輸入model檔存在而載入失敗(語法錯誤、定義函數拋錯、不合法之JSON等)時所呼叫之函數，於reject之前呼叫，供呼叫端與檔案不存在、同步失敗者區別
  * @returns {Promise} 回傳Promise，resolve回傳models物件，reject回傳錯誤訊息
  */
 async function importModels(fdModels, sequelize, name, opt = {}) {
@@ -178,6 +181,10 @@ async function importModels(fdModels, sequelize, name, opt = {}) {
         }
     }
     catch (err) {
+        let onLoadErr = get(opt, 'onLoadErr')
+        if (isfun(onLoadErr) && fsIsFile(fn, { followLink: true })) {
+            onLoadErr()
+        }
         pm.reject(err)
         return pm
     }

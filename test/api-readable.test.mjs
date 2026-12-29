@@ -294,24 +294,22 @@ describe('讀取即拋錯之輸入依原失敗通道拒絕(R23, sqlite)', functi
                 assert.strictEqual(ev.error.length, 0)
             })
 
-            it(`${en}: 原型為Proxy且其ownKeys陷阱拋錯之data(複製時可讀, 其後iseobj走訪原型鏈才拋): 經探針判為不可讀, 整批reject固定詞彙(error事件恰一次、data為null)`, async function() {
-                //isUnreadableData之ownKeys分支: cloneDeep只讀自有鍵, iseobj之for...in沿原型鏈列舉而觸發ownKeys陷阱
-                let proto = new Proxy({}, {
-                    ownKeys() {
-                        throw new Error(SECRET.keys)
-                    }
-                })
+            it(`${en}: 原型為Proxy且其陷阱拋錯之data: 只看自有可列舉之欄位, 不觸發原型之陷阱, 照一般之列處置(R44)`, async function() {
+                let n = 0
+                let trap = () => {
+                    n++
+                    throw new Error(SECRET.keys)
+                }
+                let proto = new Proxy({}, { ownKeys: trap, get: trap, has: trap, getOwnPropertyDescriptor: trap })
                 let d = Object.create(proto, { id: { value: 'pk1', enumerable: true }, name: { value: 'x', enumerable: true } })
                 let r = await settle(call(w, d))
-                assert.ok(r.err !== undefined, `應reject, 實得${JSON.stringify(r.v)}`)
-                assert.strictEqual(msgOf(r.err), FIXED.data)
-                assert.strictEqual(ev.error.length, 1)
-                assert.deepStrictEqual([ev.error[0].mode, ev.error[0].data], [en, null])
-                assert.deepStrictEqual(await rows(), seedExp)
+                assert.strictEqual(r.err, undefined)
+                assert.strictEqual(n, 0)
+                assert.strictEqual(ev.error.length, 0)
+                assert.deepStrictEqual(await rows(), en === 'del' ? seedExp : [...seedExp, 'pk1:x'])
             })
 
-            it(`${en}: 原型存取器於複製後才拋錯之data(複製時可讀): 經判斷函數判為無效後之探針判為不可讀, 整批reject固定詞彙`, async function() {
-                //R23.1(共同規則二.1): 探針置於判斷函數(iseobj)回false之後; 複製時存取器可讀(arm為false), useStable佇列延後執行時才拋錯, 複製後之物件保留原型故其後讀取拋錯
+            it(`${en}: 原型之型別標籤為存取器, 於呼叫後才拋錯之data: 該存取器只於複製時被讀取, 其後拋錯不影響本次操作(R44)`, async function() {
                 let armed = false
                 let proto = {
                     get [Symbol.toStringTag]() {
@@ -325,11 +323,9 @@ describe('讀取即拋錯之輸入依原失敗通道拒絕(R23, sqlite)', functi
                 let p = call(w, d)
                 armed = true
                 let r = await settle(p)
-                assert.ok(r.err !== undefined, `應reject, 實得${JSON.stringify(r.v)}`)
-                assert.strictEqual(msgOf(r.err), FIXED.data)
-                assert.strictEqual(ev.error.length, 1)
-                assert.deepStrictEqual([ev.error[0].mode, ev.error[0].data], [en, null])
-                assert.deepStrictEqual(await rows(), seedExp)
+                assert.strictEqual(r.err, undefined)
+                assert.strictEqual(ev.error.length, 0)
+                assert.deepStrictEqual(await rows(), en === 'del' ? seedExp : [...seedExp, 'st1:x'])
             })
         }
     })

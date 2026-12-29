@@ -1,10 +1,11 @@
+import { types } from 'util'
 import get from 'lodash-es/get.js'
 import isfun from 'wsemi/src/isfun.mjs'
 
 
 //寫入前對一列資料之位元組值與Blob之處置(R39): sequelize之BLOB只認Buffer, 其餘位元組值轉為文字後存入(Uint8Array存成'1,2,3'、DataView存成'[object DataView]'),
 //Blob則存成'[object Blob]'(JSON欄為{}), 皆不報錯; 文字、數值、日期、布林欄收到位元組值者存成他值、於sqlite存成型別不合之BLOB值, 或使行程中止(sqlite之DataView)
-//以instanceof而不以wsemi之isab、isblob判定: 每欄之值皆須判定, 後者每次需數微秒
+//位元組值以內部槽判定, 來自他領域(如vm、jest)者亦同; Blob以instanceof而不以wsemi之isblob判定: 每欄之值皆須判定, 後者每次需數微秒
 
 
 //TPS_NOBYTES, 不可存入位元組值之型別, 為sequelize之文字、數值、日期、布林各型別之key; 其外者為二進位欄(isBinCol)、依JSON序列化者(JSON、JSONB)、不存入者(VIRTUAL)、
@@ -26,7 +27,7 @@ const HOOKS = ['beforeValidate', 'afterValidate', 'beforeCreate', 'beforeBulkCre
 
 
 //isBytes, 是否為位元組值(Buffer、型別陣列、DataView、ArrayBuffer、SharedArrayBuffer)
-let isBytes = (v) => ArrayBuffer.isView(v) || v instanceof ArrayBuffer || v instanceof SharedArrayBuffer
+let isBytes = (v) => ArrayBuffer.isView(v) || types.isAnyArrayBuffer(v)
 
 
 //isRaw, 是否為Buffer以外之位元組值
@@ -68,7 +69,7 @@ let isNoBytesCol = (type) => !isBinCol(type) && (typeof type === 'string' ? RE_N
  * 註: STRING.BINARY欄之數字陣列亦換為Buffer：sequelize於單列新增之驗證即以其不是字串而拒絕，於多列新增不驗證；BLOB欄之陣列由sequelize自行轉換，不在此處置
  * 註: 只有含須轉換之值或Blob之列才以model建立實例，取得經setter存入之值：欄之setter與model之setterMethods可將所給之值轉為他值或設他欄；
  * setter已轉為他值者不更動所給之值，原樣設入二進位欄者才換為Buffer
- * 註: 不改寫傳入之列，有異動者回傳新物件(列可能為呼叫端之物件，見cloneData.mjs)；其他欄(JSON欄等)之位元組值不更動
+ * 註: 不改寫傳入之列，有異動者回傳新物件(列亦為事件所用之數據)；其他欄(JSON欄等)之位元組值不更動
  * 註: VIRTUAL欄與非model之鍵不存入；JSON欄之Blob自帶toJSON者存其內容，不視為Blob
  *
  * @ignore
@@ -148,11 +149,11 @@ function cvBytes(md, v) {
     if (!ks.some(isTo)) {
         return { v, col: null }
     }
-    let r = Object.create(Object.getPrototypeOf(v))
-    for (let k of Object.keys(v)) {
-        Object.defineProperty(r, k, { value: isTo(k) ? toBuffer(v[k]) : v[k], enumerable: true, writable: true, configurable: true })
+    let props = Object.getOwnPropertyDescriptors(v) //含遮蔽繼承之存取器用之不可列舉屬性(見copyRows.mjs)
+    for (let k of ks.filter(isTo)) {
+        props[k] = { value: toBuffer(v[k]), enumerable: true, writable: true, configurable: true }
     }
-    return { v: r, col: null }
+    return { v: Object.create(Object.getPrototypeOf(v), props), col: null }
 }
 
 

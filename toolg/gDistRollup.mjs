@@ -12,6 +12,7 @@ rollupFiles({
     fdTar,
     nameDistType: 'kebabCase',
     globals: {
+        'util': 'util',
         'events': 'events',
         'fs': 'fs',
         'path': 'path',
@@ -23,6 +24,7 @@ rollupFiles({
         'eslint': 'eslint', //w-auto-sequelize的auto-sequelize.js有使用eslint, 故得設定eslint為不打包名單
     },
     external: [
+        'util',
         'events',
         'fs',
         'path',

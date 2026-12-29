@@ -120,6 +120,22 @@ let CASES = [
     ['str', 3000000000, '3000000000', false, false], //sqlite存成3000000000.0
     ['str', 1e21, '1e+21', false, false],
     ['str', 0.1234567, '0.1234567', false, false],
+    ['str', 0, '0', true, true],
+    ['str', 0.0001, '0.0001', true, true],
+    ['str', -0.0001, '-0.0001', true, true],
+    ['str', 0.00012, '0.00012', true, true],
+    ['str', 0.00009, '0.00009', false, false], //sqlite存成9.0e-05
+    ['str', 0.00001, '0.00001', false, false],
+    ['str', -0.00005, '-0.00005', false, false],
+    ['str', 0.00002, '0.00002', false, false],
+    ['str', 12345678.12345, '12345678.12345', true, true], //合計13位
+    ['str', 123456789.1234, '123456789.1234', true, true],
+    ['str', -123456789.1234, '-123456789.1234', true, true],
+    ['str', 123456789.12345, '123456789.12345', false, false], //合計14位, sqlite之尾段不一定相同
+    ['str', 999999999, '999999999', true, true],
+    ['str', 1000000000, '1000000000', false, false],
+    ['txt', 0.00001, '0.00001', false, false],
+    ['chr', 0.00001, '0.00001', false, false],
     ['str', true, '1', true, true],
     ['str', true, 'true', false, false],
     ['txt', 5, '5', true, true],

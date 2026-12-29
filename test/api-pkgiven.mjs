@@ -142,14 +142,16 @@ export function definePkGivenSuites(label, getOpt) {
             }
         }
 
-        //存取器拋錯與自訂valueOf拋錯之主鍵: 於讀取處捕捉並歸入[給了而非字串或有限數字](共同規則一.2、四.2), 不含原例外文字
+        //自訂valueOf拋錯之主鍵: 歸入[給了而非字串或有限數字](共同規則一.2、四.2), 不含原例外文字; 原型上之存取器不執行(R44), 視為未帶(R25)
         for (let ag of [true, false]) {
             for (let fn of ['insert', 'insertBulk', 'save']) {
-                it(`${fn} autoGenPk=${ag}: id經原型存取器取得而拋錯、id為valueOf拋錯之String包裝(不拆包裝、不呼叫valueOf): 拒絕且固定詞彙不含原例外文字, 不補新主鍵`, async function() {
-                    //R22.2、R23.3: 修前存取器拋錯為整批reject之原例外文字(save亦整批); 第557項全族對齊輪: 包裝物件不拆包裝, valueOf不被呼叫
+                it(`${fn} autoGenPk=${ag}: id為valueOf拋錯之String包裝(不拆包裝、不呼叫valueOf): 拒絕且固定詞彙不含原例外文字, 不補新主鍵; id為原型上會拋錯之存取器: 不執行, 視為未帶`, async function() {
+                    //R22.2、R23.3; 第557項全族對齊輪: 包裝物件不拆包裝, valueOf不被呼叫
+                    let hit = 0
                     let w = ag ? wT : wF
                     let mkAcc = () => Object.create({
                         get id() {
+                            hit++
                             throw new Error('GETTER-SECRET-557')
                         },
                     }, { name: { value: 'new', enumerable: true } })
@@ -161,20 +163,30 @@ export function definePkGivenSuites(label, getOpt) {
                         }),
                         name: 'new',
                     })
-                    for (let [t, mk2] of [['存取器', mkAcc], ['valueOf', mkVo]]) {
-                        ev.error = []
-                        let r = await settle(w[fn](mk2()))
-                        if (fn === 'save') {
-                            assert.ok(r.err === undefined, `${t}: ${msgOf(r.err)}`)
-                            assert.deepStrictEqual([r.v[0].ok, r.v[0].err], [0, MSG(0)], t)
-                        }
-                        else {
-                            assert.ok(r.err !== undefined, t)
-                            assert.strictEqual(msgOf(r.err), MSG(0), t)
-                        }
-                        assert.ok(ev.error.every((e) => String(e.err).indexOf('SECRET') < 0), t)
-                        assert.deepStrictEqual(await rows(), seedExp, t)
+                    ev.error = []
+                    let r = await settle(w[fn](mkVo()))
+                    if (fn === 'save') {
+                        assert.ok(r.err === undefined, msgOf(r.err))
+                        assert.deepStrictEqual([r.v[0].ok, r.v[0].err], [0, MSG(0)])
                     }
+                    else {
+                        assert.ok(r.err !== undefined)
+                        assert.strictEqual(msgOf(r.err), MSG(0))
+                    }
+                    assert.ok(ev.error.every((e) => String(e.err).indexOf('SECRET') < 0))
+                    assert.deepStrictEqual(await rows(), seedExp)
+
+                    ev.error = []
+                    r = await settle(w[fn](mkAcc()))
+                    if (ag) {
+                        assert.deepStrictEqual([r.err, [r.v].flat()[0].nInserted, ev.error.length], [undefined, 1, 0])
+                        assert.strictEqual((await rows()).length, seedExp.length + 1)
+                    }
+                    else {
+                        assert.strictEqual(msgOf(r.err), 'invalid data[0].id, autoGenPk is false')
+                        assert.deepStrictEqual([ev.error.length, await rows()], [1, seedExp])
+                    }
+                    assert.strictEqual(hit, 0)
                 })
             }
         }

@@ -647,8 +647,8 @@ function chkWriteDate(v, kind, sanitize) {
  * 回傳第一個無效或範圍外(年份不在1–9999)之屬性名(依model屬性定義順序), 皆合法回傳null
  * 註: 與條件側共用inDateRange; 只檢核model中型別為DATE(date)與DATEONLY(dateonly)之屬性, 值為null或undefined者不檢;
  * 非物件之記錄回傳null(由呼叫端前段檢核負責)
- * 註: 通過檢核之物件值(Date及其子類別、包裝物件、陣列等)就地換成已檢核之標準值(Date或YYYY-MM-DD文字), 令檢查之值即使用之值(見chkWriteDate);
- * 僅換記錄自有屬性, 原型鏈上之屬性只讀不換(各寫入函數只寫自有欄位, 原型鏈上之值不會寫入; 仍檢核以維持拒收, 原型鏈上具狀態之getter不在保證範圍)
+ * 註: 通過檢核之物件值(Date及其子類別、包裝物件、陣列等)就地換成已檢核之標準值(Date或YYYY-MM-DD文字), 令檢查之值即使用之值(見chkWriteDate)
+ * 註: 只看自有可列舉之屬性(R44): 各寫入函數只寫自有欄位, 原型鏈上者不會寫入, 其存取器不得執行
  *
  * @param {Object} attrs 輸入model之rawAttributes, 非物件時回傳恆為null之檢核函數
  * @returns {Function} 回傳檢核函數(rec)=>屬性名字串或null
@@ -668,7 +668,7 @@ function genDateChecker(attrs) {
             return null
         }
         for (let c of cols) {
-            let v = rec[c.k]
+            let v = isOwnPk(rec, c.k) ? rec[c.k] : undefined
             if (v === null || v === undefined) {
                 continue
             }
@@ -676,7 +676,7 @@ function genDateChecker(attrs) {
             if (!r.ok) {
                 return c.k
             }
-            if (r.v !== undefined && Object.prototype.hasOwnProperty.call(rec, c.k)) {
+            if (r.v !== undefined) {
                 rec[c.k] = r.v
             }
         }
@@ -686,13 +686,14 @@ function genDateChecker(attrs) {
 
 
 /**
- * 取DECIMAL欄之scale, 未指定者為0(mssql之DECIMAL預設為(18,0)), 非DECIMAL者為null
+ * 取DECIMAL欄之scale, 非DECIMAL者為null; 未指定精度者依資料庫種類: sqlite照存小數而不限制, 為null, 其餘為0(mssql之DECIMAL預設為(18,0))
  *
  * @param {Object} attrs 輸入model之rawAttributes
  * @param {String} field 輸入欄位名
- * @returns {Number|null} 回傳scale
+ * @param {String} [dialect=''] 輸入資料庫種類字串, 未給者同mssql
+ * @returns {Number|null} 回傳scale, null代表不限制小數位
  */
-function getColScale(attrs, field) {
+function getColScale(attrs, field, dialect = '') {
     if (!attrs || !Object.prototype.hasOwnProperty.call(attrs, field)) {
         return null
     }
@@ -700,7 +701,10 @@ function getColScale(attrs, field) {
     if (!(t instanceof DT.DECIMAL)) {
         return null
     }
-    return typeof t._scale === 'number' ? t._scale : 0
+    if (typeof t._scale === 'number') {
+        return t._scale
+    }
+    return dialect === 'sqlite' && t._precision === undefined ? null : 0
 }
 
 
@@ -1108,7 +1112,7 @@ function cvField(field, v, path, ctx) {
     //欄名先解析為model之屬性名再判型別與主鍵(R4欄名解析); attrs已給而解析不到者拒收, attrs未給者為any, 交資料庫處置
     let an = resolveAttr(ctx.attrs, ctx.attrIdx, field, path)
     let kind = an === null ? 'any' : getColKind(ctx.attrs, an)
-    let scale = an === null ? null : getColScale(ctx.attrs, an)
+    let scale = an === null ? null : getColScale(ctx.attrs, an, ctx.dialect)
     let pk = ctx.pk !== undefined && an === ctx.pk //主鍵欄之純量依normPk正規化(R8)
     let dateNoTz = ctx.dateNoTz
     let zone = dateNoTz === 'local' ? ctx.hostZone : null //主機時區名, 由cvFind每次轉譯取一次(內部欄位hostZone, 見cvFind)
@@ -1252,7 +1256,7 @@ function chkFindShape(find) {
  * @param {Object} ctx 輸入轉換所需之依賴物件
  * @param {Function} [ctx.escape] 已不使用(原供$regex之LIKE字面常值; 第33項批1移除$regex), 保留接受以相容既有呼叫端
  * @param {Object} [ctx.attrs] 輸入執行where之model之rawAttributes, 供欄名解析(嚴格鍵: 鍵須與屬性名或資料庫欄名完全相符, 其餘拒收)、依欄位型別檢核純量與取得實際欄名; 未給時不解析鍵、不檢型別而交資料庫(見CLAUDE_rulebook.md之R4)
- * @param {String} [ctx.dialect] 已不使用(原供判定sqlite之LOWER僅折疊ASCII), 保留接受以相容既有呼叫端
+ * @param {String} [ctx.dialect] 輸入資料庫種類字串, 供取未指定精度之DECIMAL欄之小數位限制(見getColScale), 未給者同mssql
  * @param {String} [ctx.pk] 輸入主鍵欄位名, 該欄之純量條件值依normPk正規化(如字串類主鍵欄之123即'123'), 未給時不正規化
  * @param {String} [ctx.dateNoTz] 輸入無時區日期時間字串之處置, 僅接受undefined(預設, 無時區者拒收)、'local'(依主機時區解析, 與以本地時間分量建構之Date同義; 主機時區名取自Intl.DateTimeFormat().resolvedOptions().timeZone, 取不到或不為Intl所收(如'Etc/Unknown')者拒收; 主機時區下不存在之時刻拒收、出現兩次者取較早者)或'floating'(浮動時間: 牆上時間分量作為UTC瞬間, 見toFloating), 其餘值拋錯; 僅作用於DATE欄, 供Jet等無時區後端之呼叫端明示啟用; 'local'於負偏移時區與夏令時區有已知缺陷(見README), 此類後端請用'floating', 且數據側須同樣經toFloating
  * @returns {Object} 回傳sequelize之where物件, 條件不合法時拋出錯誤

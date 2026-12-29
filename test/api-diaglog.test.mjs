@@ -156,7 +156,7 @@ describe('diaglog', function() {
         it('model載入失敗(model檔拋錯): 輸出不含錯誤原文、路徑、憑證; reject訊息不變', async function() {
             let w = wo(getOpt({ cl: 'tbad', fdModels: dirBad }))
             let { res, lines } = await capture(() => settle(w.select({})))
-            assert.strictEqual(res.err, 'can not import model: tbad, need to use genModelsByDB, genModelsByTabs or create tbad.js')
+            assert.strictEqual(res.err, 'can not import model: tbad, failed to load tbad.js')
             assert.ok(lines.length >= 1)
             assert.ok(lines.join('\n').indexOf('tbad') >= 0, '摘要應含表名')
             noData(lines.join('\n'))
@@ -258,7 +258,7 @@ describe('diaglog', function() {
             let got = []
             let w = wo(getOpt({ cl: 'tbad', fdModels: dirBad, funLog: (...a) => got.push(a) }))
             let { res, lines } = await capture(() => settle(w.select({})))
-            assert.strictEqual(res.err, 'can not import model: tbad, need to use genModelsByDB, genModelsByTabs or create tbad.js')
+            assert.strictEqual(res.err, 'can not import model: tbad, failed to load tbad.js')
             assert.deepStrictEqual(lines, [])
             assert.strictEqual(got.length, 1)
             let [, safe, detail] = got[0]
@@ -387,7 +387,7 @@ describe('diaglog', function() {
         it('model載入失敗: 還原錯誤原文輸出(憑證遮罩), reject訊息不變', async function() {
             let w = wo(getOpt({ cl: 'tbad', fdModels: dirBad, logDetail: true }))
             let { res, lines } = await capture(() => settle(w.select({})))
-            assert.strictEqual(res.err, 'can not import model: tbad, need to use genModelsByDB, genModelsByTabs or create tbad.js')
+            assert.strictEqual(res.err, 'can not import model: tbad, failed to load tbad.js')
             let text = lines.join('\n')
             assert.ok(text.indexOf(ERRTXT) >= 0 && text.indexOf(ID) >= 0, `細節未還原: ${text.slice(0, 300)}`)
             noCred(text, 'logDetail ')

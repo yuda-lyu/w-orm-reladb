@@ -54,9 +54,10 @@ let isSameNum = (b, cur, type, dialect) => {
 let isSameText = (b, cur, type, dialect) => {
     if (typeof b === 'number') {
 
-        //字串欄收數字: 只收兩方言轉成之文字必與JavaScript相同之範圍(sqlite對逾32位元之整數與指數另有寫法)
+        //字串欄收數字: 只收兩方言轉成之文字必與JavaScript相同之範圍, 即整數位9位、小數位5位、合計13位以內, 且絕對值不小於0.0001(或為0);
+        //sqlite以17位有效數字轉文字, 逾13位者尾段不一定收回為最短寫法, 逾32位元之整數與小於0.0001者另有寫法(0.00001成為1.0e-05)
         if (TPS_STR.includes(type.key)) {
-            return !Object.is(b, -0) && String(b) === cur && /^-?\d{1,9}(\.\d{1,5})?$/.test(cur)
+            return !Object.is(b, -0) && String(b) === cur && /^-?(?=[\d.]{1,14}$)\d{1,9}(\.\d{1,5})?$/.test(cur) && (b === 0 || Math.abs(b) >= 1e-4)
         }
 
         //mssql之BIGINT讀回為文字

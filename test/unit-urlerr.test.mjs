@@ -55,7 +55,7 @@ let cases = [
     ['S3', 'mssql://Zuserpw7@db.local:1433', 'mssql://***'],
     ['S3', 'mssql://Za:Zb:Zc@db.local:1433', 'mssql://***'],
     ['S3', 'mssql://Zonly7', 'mssql://***'],
-    ['S3', 'sqlite://Zonly7@', 'sqlite://***'],
+    ['S3', 'sqlite://Zonly7@', 'sqlite://***', { useEncryption: true }],
     ['S3', 'mssql://Zhost9:1433', 'mssql://***'], //無@
     ['S3', 'mssql://Zuser9:Zpw7@@db.local:1433', 'mssql://***'], //多於一個@: 密碼含未編碼之@者, 主機會取錯
     ['S3', 'mssql://Zuser9:Zp@ss7@db.local:1433', 'mssql://***'],

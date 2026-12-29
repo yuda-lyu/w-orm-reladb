@@ -13,13 +13,13 @@ import isObject from 'lodash-es/isObject.js'
 import some from 'lodash-es/some.js'
 import union from 'lodash-es/union.js'
 import evem from 'wsemi/src/evem.mjs'
+import evEmit from 'wsemi/src/evEmit.mjs'
 import genPm from 'wsemi/src/genPm.mjs'
 import genIDSeq from 'wsemi/src/genIDSeq.mjs'
 import isarr from 'wsemi/src/isarr.mjs'
 import isarr0 from 'wsemi/src/isarr0.mjs'
 import isearr from 'wsemi/src/isearr.mjs'
 import iseobj from 'wsemi/src/iseobj.mjs'
-import isobj from 'wsemi/src/isobj.mjs'
 import isbol from 'wsemi/src/isbol.mjs'
 import isnum from 'wsemi/src/isnum.mjs'
 import isstr from 'wsemi/src/isstr.mjs'
@@ -45,7 +45,8 @@ import dropUnopenedConn from './dropUnopenedConn.mjs'
 import mergeOptLog from './mergeOptLog.mjs'
 import getPragmaKeySql from './getPragmaKeySql.mjs'
 import isSameStored from './isSameStored.mjs'
-import cloneData, { cloneRow } from './cloneData.mjs'
+import hasRows, { isRow } from './hasRows.mjs'
+import copyRows, { cloneRow, chkRows } from './copyRows.mjs'
 import cvBytes, { isBytes, isNoBytesCol } from './cvBytes.mjs'
 import fixWriteSql, { WRITE, BytesErr } from './fixWriteSql.mjs'
 import { ownErr, isOwnErr } from './ownErr.mjs'
@@ -68,6 +69,20 @@ const SAFE_KEYS = ['stmt', 'mode', 'cl', 'name', 'type']
 
 //TX, 交易替身記其本體之鍵(見viewTx)
 const TX = Symbol('tx')
+
+//KS_OPT, 各函數所讀之option成員, 依其讀取之次序(見snapOpt)
+const KS_OPT = {
+    select: ['instance', 'transaction'],
+    selectByPk: ['instance', 'transaction'],
+    insert: ['returnList', 'instance', 'transaction'],
+    insertBulk: ['instance', 'transaction'],
+    save: ['instance', 'transaction', 'autoInsert'],
+    del: ['instance', 'transaction'],
+    delAll: ['instance', 'transaction'],
+}
+
+//closeds, 各實例是否已關閉(R43), 以其close函數為鍵: 淺複本與由另一個操作物件取得者亦認得; 值為{ closed }
+let closeds = new WeakMap()
 
 
 //放置於全域宣告, 若使用useStable=true才可於當創建多實例時仍能全域控管
@@ -201,7 +216,7 @@ let fixEmptyBinary = (options, query) => {
  * 七函數之option(invalid option、invalid option.<成員>)、data(invalid data)、selectByPk之pk(invalid pk)為reject，error事件恰一次且data為null，不連線、不寫入；genModelsByDB之option與genModelsByTabs之fd、tabs、opt同步throw。
  * 可讀而型別不符者行為不變(建構用預設，決定儲存位置之設定除外、data為5/字串/null/{}/[]回空結果、selectByPk回null)；data內之id屬性、列之成員或陣列元素本身為不可讀之值(或無法複製者，如原型為null之Date、過深之巢狀)於複製階段即失敗，
  * 與data本身不可讀同一通道與詞彙(invalid data: must be a readable value，reject且error事件恰一次、data為null，資料庫不變；複製處不分辨頂層或巢狀、不可讀或無法複製)。
- * 複製之後才讀取之原型存取器與繼承之存取器等所拋之外來錯誤，屬診斷出口(經遮罩之外來錯誤)而不轉為上述固定詞彙(已知限制，見R23)
+ * 只看自有可列舉之欄位，原型上之存取器不執行，其會拋錯者不影響操作(R44)
  *
  * 注意: 建構時opt只讀不寫(第1204項, V9)：不新增、不改動、不刪除呼叫端opt之任何鍵(凍結、封存、禁止擴充、只有getter之鍵與Proxy之set陷阱皆不影響建構)；各鍵恰讀取一次(存取器不被多讀)，
  * 業務鍵(url至useEncryption)先於診斷選項(logDetail、funLog)讀取(V11)
@@ -211,32 +226,43 @@ let fixEmptyBinary = (options, query) => {
  * 注意: 寫入函數(insert、insertBulk、save、del、delAll)與createStorage於資料庫操作完成後之關閉連線失敗，不改變已確定之結果，只輸出診斷(sequelize close failed)，不發出error事件；操作本身失敗者仍以原錯誤reject(R34)。
  * select、selectByPk與呼叫端自行關閉實例者，關閉失敗仍為reject
  *
- * 注意: change事件所帶之結果為複本，訂閱函數改寫時不影響呼叫端所得之回傳值(R35)
+ * 注意: change事件於操作整批成功後發出，含0筆異動者，實際筆數看res；所帶之結果為複本，訂閱函數改寫時不影響呼叫端所得之回傳值(R35)
+ *
+ * 注意: 每個訂閱函數皆被呼叫；訂閱函數同步拋錯或其回傳之Promise被拒絕者，各輸出診斷一次(change handler threw、error handler threw)，不影響操作之結果與其他訂閱函數，亦不成為未處理之拒絕(R41)
+ *
+ * 注意: 各函數之引數於呼叫當下即取快照(R42)：data、find與pk為深層複本，option只複製第一層(option.instance與option.transaction仍為所給之物件)，呼叫後改動原物件不影響該次操作，不論是否在佇列中等候
+ *
+ * 注意: 每次init()、createStorage()與各函數自行初始化者，各自持有自己之連線(R43)：close()只關閉自己之實例且可重複呼叫；不給option.instance之呼叫不影響以init()取得之實例。以已關閉之實例呼叫各函數者整批reject
+ *
+ * 注意: 一列為自有可列舉欄位之物件(含類別實例與無原型物件)，是否為陣列只看Array.isArray(R44)：insert、insertBulk、save之陣列內有不是物件之元素(null、數字、字串、陣列、Date、Map等)者，先於任何寫入整批reject，
+ * 訊息為invalid data[索引]: must be an object(索引最小之一筆)，error事件恰一次，與opt.autoGenPk無關；del之該筆ok為0。[]與唯一元素為null者為沒有資料，回空結果
+ *
+ * 注意: opt.useStable為true時，model之hook、setter、驗證函數內不得等待本套件任何物件之函數(select、save等)：佇列一次執行一件，該函數須等目前之操作結束，目前之操作又等該hook，兩者皆不會完成。
+ * hook內須查詢或寫入資料庫者，以hook所得之options.transaction直接使用sequelize之model；不等待其結果者(如於change訂閱函數內呼叫select)不受影響
  *
  * @class
  * @param {Object} [opt={}] 輸入設定物件，undefined與null為未給，給了而不是物件者建構時拋出Error('invalid opt: must be an object')，預設{}
- * @param {String} [opt.url='mssql://username:password@localhost:1433'] 輸入連接資料庫字串，資料庫可選'mssql'、'sqlite'、'mysql'、'mariadb'、'postgres'，undefined與null為未給，給了而不是有內容之字串者建構時拋出Error('invalid opt.url: must be a non-empty string')，預設'mssql://username:password@localhost:1433'。埠號須為1至65535之整數(sqlite不檢)。帳號與密碼各以百分比編碼書寫(即encodeURIComponent(帳號)、encodeURIComponent(密碼)；純英數者不變)，本套件解碼後使用，主機與埠不解碼：密碼含@、:、/等字元者須編碼，含%者寫為%25；無法解碼、解碼後含NUL、帳號密碼與主機之間以外另有@(加密之sqlite無主機，故不得有@)、或資料庫種類之後另有://者，建構時拋出Error(訊息前綴invalid username or password in opt.url)。未加密之sqlite不使用帳密，不檢亦不解碼(R36)。格式不合者建構時拋出Error(訊息前綴如invalid host in opt.url、invalid port in opt.url)，訊息內回顯之url只含scheme：scheme為上列五者之一時為'<scheme>://***'，其餘(含無://者)整段為***，不回顯主機、帳號與密碼(wsemi之maskDiagUrl)
+ * @param {String} [opt.url='mssql://username:password@localhost:1433'] 輸入連接資料庫字串，資料庫可選'mssql'、'sqlite'、'mysql'、'mariadb'、'postgres'，undefined與null為未給，給了而不是有內容之字串者建構時拋出Error('invalid opt.url: must be a non-empty string')，預設'mssql://username:password@localhost:1433'。埠號須為1至65535之整數(sqlite不檢)。帳號與密碼各以百分比編碼書寫(即encodeURIComponent(帳號)、encodeURIComponent(密碼)；純英數者不變)，本套件解碼後使用，主機與埠不解碼：密碼含@、:、/等字元者須編碼，含%者寫為%25；無法解碼、解碼後含NUL、帳號密碼與主機之間以外另有@(加密之sqlite無主機，故不得有@)、或資料庫種類之後另有://者，建構時拋出Error(訊息前綴invalid username or password in opt.url)。未加密之sqlite不使用帳密，不檢亦不解碼，寫為'sqlite://'即可(R36)。格式不合者建構時拋出Error(訊息前綴如invalid host in opt.url、invalid port in opt.url)，訊息內回顯之url只含scheme：scheme為上列五者之一時為'<scheme>://***'，其餘(含無://者)整段為***，不回顯主機、帳號與密碼(wsemi之maskDiagUrl)
  * @param {String} [opt.storage='./worm.db'] 輸入為sqlite時，資料庫檔案所在位置字串，undefined與null為未給，給了而不是有內容之字串者建構時拋出Error('invalid opt.storage: must be a non-empty string')，任一段以點結尾者與最末段以半形空白結尾者亦拋出(invalid opt.storage: must not end with a dot、invalid opt.storage: must not end with a space，'file:'開頭者除外)，其他資料庫種類亦檢此三項，預設'./worm.db'。須為檔案路徑：含NUL字元(\0)、或恰為':memory:'者建構時拋出Error(訊息invalid opt.storage: string contains NUL、invalid opt.storage: must be a file path, an in-memory database is not supported，不回顯值)；含孤立代理碼元者亦拋出(invalid opt.storage: string contains lone surrogate)
  * @param {Boolean} [opt.useEncryption=false] 輸入為sqlite時是否使用加密套件[@journeyapps/sqlcipher]，型別為布林值，預設false，若是的話因依賴預設不安裝，得自行人工安裝
  * @param {String} [opt.db='worm'] 輸入使用資料庫名稱字串，undefined與null為未給，給了而不是有內容之字串者建構時拋出Error('invalid opt.db: must be a non-empty string')，預設'worm'
  * @param {String} [opt.cl='test'] 輸入使用資料表名稱字串，undefined與null為未給，給了而不是有內容之字串者建構時拋出Error('invalid opt.cl: must be a non-empty string')，預設'test'
- * @param {String} [opt.fdModels='./models'] 輸入資料表設定檔所在資料夾字串，undefined與null為未給，給了而不是有內容之字串者建構時拋出Error('invalid opt.fdModels: must be a non-empty string')，任一段以點結尾者亦拋出(invalid opt.fdModels: must not end with a dot)，預設'./models'
+ * @param {String} [opt.fdModels='./models'] 輸入資料表設定檔所在資料夾字串，undefined與null為未給，給了而不是有內容之字串者建構時拋出Error('invalid opt.fdModels: must be a non-empty string')，任一段以點結尾者亦拋出(invalid opt.fdModels: must not end with a dot)，預設'./models'。於建構時解析為絕對路徑，其後變更工作目錄不影響(R46)
  * @param {String} [opt.modelType='js'] 輸入資料表設定檔類型字串，可有'js'、'json'(區分大小寫)，預設'js'，其他值視為未給而用預設
  * @param {Boolean} [opt.logging=false] 輸入是否紀錄實際執行的sql指令布林值，預設false。為true時預設只輸出敘述種類(如SELECT)，不輸出sql全文：select、selectByPk、del、delAll之where條件值為內嵌於sql內(含主鍵與欄位值)，需搭配opt.logDetail或opt.funLog才取得sql全文，有洩漏個資之風險，僅供除錯使用
  * @param {Boolean} [opt.logDetail=false] 輸入是否於console輸出遮罩後之細節布林值，預設false，型別錯誤者視同false。診斷輸出(console)預設只含固定標籤與不含個資之摘要(不含資料值、id、後端錯誤原文、路徑)；為true時console輸出(label, 細節)(訂閱函數之錯誤、model載入失敗之原文、opt.logging之sql全文如console.log('sql', sql全文)等)，有洩漏個資之風險，僅供除錯使用。連線字串、帳號、密碼與sqlite檔案路徑於細節皆以***遮罩。出口、遮罩與選項語意同wsemi之getDiag(規則見wsemi之R-DIAG-01)
  * @param {Function} [opt.funLog=null] 輸入診斷輸出函數(label, safe, detail)，預設無，型別錯誤者視同未給。給予時診斷輸出只交給它而不寫console：label為固定標籤字串，safe為不含個資之摘要物件(可能為undefined；鍵限stmt、mode、cl、name、type、errType、errCode)，detail為完整細節之遮罩拷貝(可能無此引數；連線字串、帳號、密碼與sqlite檔案路徑已以***遮罩；拷貝之形態與上限依wsemi之maskDiagCopy，不執行使用端程式)，供使用端遮罩後轉送。函數拋錯或回傳reject之promise皆被吞下，不影響各操作之結果
  * @param {String} [opt.pk='id'] 輸入數據主鍵字串，預設'id'
  * @param {Boolean} [opt.autoGenPk=true] 輸入若數據pk(id)欄位沒給時則自動給予隨機uuid，型別為布林值，預設true。[沒給]只有undefined、null、空字串(含鍵不存在)，以及主鍵欄為繼承(原型鏈上)或自有不可列舉者(R25，主鍵只認自有可列舉之資料屬性)；給了而非字串或有限數字之主鍵一律拒絕而不自動產生(R22)
- * @param {Boolean} [opt.useStable=true] 輸入是否使用穩定模式，使用佇列管理同時只能進行一種操作故會犧牲效能，sqlite需開啟穩定模式才不會有非預期錯誤，型別為布林值，預設true
+ * @param {Boolean} [opt.useStable=true] 輸入是否使用穩定模式，使用佇列管理同時只能進行一種操作故會犧牲效能，sqlite需開啟穩定模式才不會有非預期錯誤，型別為布林值，預設true。佇列為同一行程內全部實例共用，createStorage亦經佇列；init、genTransaction、genModelsByDB、genModelsByTabs不經佇列
  * @returns {Object} 回傳操作資料庫物件，各事件功能詳見說明
  */
 function WOrmReladb(opt = {}) {
     let ss
     let u
-    let sequelize = null
 
-    //sqPrevs, 初始化失敗而已關閉之實例, 各記其初始化前之sequelize; 供初始化失敗時還原(見initSequelize)
-    let sqPrevs = new WeakMap()
+    //sqOpens, 經init()交給呼叫端而尚未關閉之sequelize實例, 依取得之先後; 只供genTransaction取用與認不出之實例之判定(見procClosed)
+    let sqOpens = new Set()
 
 
     //optIn, 呼叫端所給之opt只讀不寫(第1204項V9): 各鍵恰讀一次(含存取器, V11), 結果寫入本套件自有之物件opt(本函數內與各函數所用之opt皆為此快照), 不新增、不改動、不刪除呼叫端opt之任何鍵
@@ -272,7 +298,7 @@ function WOrmReladb(opt = {}) {
     opt.cl = getLoc('cl', opt.cl, 'test', noPath)
     opt.url = getLoc('url', opt.url, 'mssql://username:password@localhost:1433', noPath)
     opt.storage = getStorage(opt.storage)
-    opt.fdModels = getLoc('fdModels', opt.fdModels, './models')
+    opt.fdModels = path.resolve(getLoc('fdModels', opt.fdModels, './models')) //於建構時解析為絕對路徑, 其後變更工作目錄不影響(R46)
 
     let storageRaw = opt.storage //呼叫端所給之形式(相對路徑等), 供診斷輸出之秘密(儲存路徑)使用與sqlite之拒收判斷(R20); opt.storage於dialect確定後才path.resolve
     opt.useEncryption = pickOpt(optIn, 'useEncryption', isbol, false)
@@ -314,6 +340,7 @@ function WOrmReladb(opt = {}) {
 
     u = get(ss, 1, '') //另存給後面使用
     let isCut = size(ss) > 2 //方言之後另有://, 其後之內容不在u內
+    let isBare = size(ss) < 2 //只有方言名而沒有://
 
 
     //username, password; 用到帳密者(sqlite僅加密時)其值以百分比編碼書寫, 各自解碼後使用(R36, 同pg與mongodb之驅動), 主機與埠不解碼
@@ -327,11 +354,11 @@ function WOrmReladb(opt = {}) {
     u = get(ss, 1, '') //另存給後面使用
     ss = get(ss, 0, '')
     ss = split(ss, ':')
-    if (size(ss) !== 2) {
+    if (isBare || (useCred && size(ss) !== 2)) {
         throwUrlErr('invalid username or password in opt.url')
     }
     username = get(ss, 0, '')
-    password = get(ss, 1, '')
+    password = ss.slice(1).join(':') //用到帳密者恰為一段; 不用到者只供診斷輸出之遮罩
     let credRaw = { username, password } //網址內所寫之形式, 供診斷輸出之秘密使用
     if (useCred) {
         try {
@@ -548,7 +575,7 @@ function WOrmReladb(opt = {}) {
     /**
      * 取寫入途中所發事件(save、del之逐筆事件)之數據，為獨立之複本，含位元組值之內容
      * 註: 事件發出時同批其後各筆尚未寫入，訂閱函數改動所得之數據(如將Buffer清零)不得影響存入之內容；全部寫入後所發者不須複製
-     * 註: 無訂閱者時不複製；複製時拋錯者(有狀態之存取器)給null，同不可讀之數據(R23)
+     * 註: 無訂閱者時不複製；複製時拋錯者(巢狀過深)給null，同不可讀之數據(R23)，不得使同批其後各筆不寫入
      *
      * @ignore
      * @param {String} ev 輸入事件名稱字串
@@ -566,7 +593,8 @@ function WOrmReladb(opt = {}) {
 
 
     /**
-     * 發出change事件，訂閱函數拋錯不得影響本次操作之結果，故另包try並自行吞掉
+     * 發出change事件，操作整批成功後發出，含0筆異動者(實際筆數看res)
+     * 註: 每個訂閱函數皆被呼叫，其同步拋錯與回傳之Promise被拒絕者各輸出診斷一次，不影響本次操作之結果，亦不成為未處理之拒絕(R41)
      * 註: 結果以複本交給訂閱函數，訂閱函數改寫時不影響呼叫端所得之回傳值；無訂閱者時不複製；寫入途中所發者，data由呼叫處以evRow取複本
      *
      * @ignore
@@ -576,13 +604,9 @@ function WOrmReladb(opt = {}) {
      * @returns {undefined} 無回傳值
      */
     function emitChange(mode, data, res) {
-        try {
-            if (ee.listenerCount('change') > 0) {
-                ee.emit('change', mode, data, cloneDeep(res))
-            }
-        }
-        catch (err) {
-            diag('change handler threw', { mode, ...diag.brief(err) }, () => err)
+        let funError = (err) => diag('change handler threw', { mode, ...diag.brief(err) }, () => err)
+        if (ee.listenerCount('change') > 0) {
+            evEmit(ee, 'change', [mode, data, cloneDeep(res)], { funError })
         }
     }
 
@@ -590,7 +614,7 @@ function WOrmReladb(opt = {}) {
     /**
      * 發出error事件，操作發生錯誤時發出，錯誤訊息一律轉為字串
      * 註: 事件僅為附加通知，所送出之資訊必另有正規管道——整批性錯誤經Promise.reject，逐筆失敗經該筆之err欄位
-     * 註: 訂閱函數拋錯不得影響本次操作之結果，故另包try並自行吞掉
+     * 註: 每個訂閱函數皆被呼叫，其出錯之處置同emitChange(R41)
      * 註: 正常結果不得發出本事件，如insert全數已存在、save合併後內容相同、del主鍵未命中、selectByPk查無數據
      * 註: err須為已處置之值(R-DIAG): 外來值已經diag.err(整批之outErr)或為逐筆err, 本套件之固定詞彙原樣, 與reject之值或逐筆err同源; data為呼叫端之輸入, 屬回傳契約不遮罩
      * 註: 字串者(逐筆err、model載入失敗之固定訊息、經diag.err之外來字串)與ownErr登記者不再遮罩; 其餘為外來之錯誤值, 其文字由getErrMsg遮罩, 為遮罩後之副本者取outErr所記之原值文字
@@ -602,12 +626,8 @@ function WOrmReladb(opt = {}) {
      * @returns {undefined} 無回傳值
      */
     function emitError(mode, data, err) {
-        try {
-            ee.emit('error', mode, data, outTexts.get(err) || getErrMsg(err, isstr(err) || isOwnErr(err)))
-        }
-        catch (errEmit) {
-            diag('error handler threw', { mode, ...diag.brief(errEmit) }, () => errEmit)
-        }
+        let funError = (errEmit) => diag('error handler threw', { mode, ...diag.brief(errEmit) }, () => errEmit)
+        evEmit(ee, 'error', [mode, data, outTexts.get(err) || getErrMsg(err, isstr(err) || isOwnErr(err))], { funError })
     }
 
 
@@ -628,59 +648,91 @@ function WOrmReladb(opt = {}) {
 
 
     /**
-     * 取呼叫端給的option之成員值(第557項, R23)
-     * 註: option本身讀取拋錯而經chkReadable判為不可讀者(已撤銷之Proxy、get陷阱與Symbol.toStringTag拋錯者)拋固定詞彙invalid option: must be a readable value;
-     * 容器可讀而該成員為存取器且拋錯(chkReadable不呼叫存取器)者, 於此讀取處捕捉並轉固定詞彙invalid option.<成員>: must be a readable value(存取器拋出之文字由呼叫端之物件決定, 可能含機敏字串, 不外帶; 共同規則四.2);
-     * 皆為本套件之固定詞彙錯誤(ownErr), 由呼叫端經rejectIn處置; 讀取須於各函數之預檢階段、不得遲於任何連線與寫入
+     * 於呼叫當下讀取option各成員而成快照(R42)：其後呼叫端改動option，不影響本次操作
+     * 註: 只取第一層，instance、transaction為原參考；依各函數讀取之次序，有不可讀者即止，其錯誤由getOpt於取用時拋出，令失敗之通道與先後不變
+     * 註: option本身讀取拋錯而經chkReadable判為不可讀者(已撤銷之Proxy、get陷阱與Symbol.toStringTag拋錯者)為固定詞彙invalid option: must be a readable value;
+     * 容器可讀而該成員為存取器且拋錯(chkReadable不呼叫存取器)者為invalid option.<成員>: must be a readable value(存取器拋出之文字由呼叫端之物件決定, 可能含機敏字串, 不外帶; 共同規則四.2)
      *
      * @ignore
+     * @param {String} mode 輸入操作別字串
      * @param {*} option 輸入呼叫端給的option
+     * @returns {Object} 回傳快照，鍵為成員名，值為{v}或{err}
+     */
+    function snapOpt(mode, option) {
+        let r = {}
+        for (let k of KS_OPT[mode]) {
+            try {
+                r[k] = { v: get(option, k) }
+            }
+            catch (err) {
+                r[k] = { err: ownErr(getUnreadableMsg(chkReadable(option) !== '' ? 'option' : `option.${k}`)) }
+                break
+            }
+        }
+        return r
+    }
+
+
+    /**
+     * 自option之快照取成員值(第557項, R23)
+     * 註: 不可讀者拋出快照所記之錯誤(本套件之固定詞彙, ownErr), 由呼叫端經rejectIn處置; 取用須於各函數之預檢階段、不得遲於任何連線與寫入
+     *
+     * @ignore
+     * @param {Object} option 輸入snapOpt所得之快照
      * @param {String} key 輸入成員名
      * @param {*} def 輸入預設值
      * @returns {*} 回傳成員值
      */
     function getOpt(option, key, def) {
+        let { v, err } = option[key]
+        if (err !== undefined) {
+            throw err
+        }
+        return v === undefined ? def : v
+    }
+
+
+    /**
+     * 於呼叫當下檢核並複製查詢條件而成快照(R42)：其後呼叫端改動條件，不影響本次操作
+     * 註: 檢核與複製為同一次走訪(cvOrmFind)：先以通用之深層複製取複本再檢核者，不可列舉之鍵於複製時即消失而存取器變為值，原應拒絕之條件會變寬而命中他列(如只有不可列舉之鍵者成為{}，即全部)
+     * 註: 不合法者之錯誤由takeFind於取用時拋出，令失敗之通道與先後不變(已關閉之實例先於條件)
+     *
+     * @ignore
+     * @param {*} find 輸入呼叫端給的查詢條件
+     * @returns {Object} 回傳{v}或{err}
+     */
+    function snapFind(find) {
         try {
-            return get(option, key, def)
+            return { v: chkFindShape(find) }
         }
         catch (err) {
-            if (chkReadable(option) !== '') {
-                throw ownErr(getUnreadableMsg('option'))
-            }
-            throw ownErr(getUnreadableMsg(`option.${key}`))
+            return { err }
         }
     }
 
 
     /**
-     * 判定data(insert、insertBulk、save、del之資料容器)是否有資料：有效物件、有效陣列，或唯一元素為沒有自有可列舉欄位之物件之陣列([{}])
-     * 註: 判斷函數isearr視[{}]為空陣列，惟其為一列沒有主鍵之資料，與較長陣列內之同一元素同處置(R37)，故另行判定；不在陣列內之單一{}仍為沒有資料
-     * 註: 讀取時拋錯者回傳false，由其後之isUnreadableData分辨
+     * 自查詢條件之快照取條件，不合法者拋出其錯誤
      *
      * @ignore
-     * @param {*} data 輸入呼叫端給的data
-     * @returns {Boolean} 回傳是否有資料布林值
+     * @param {Object} find 輸入snapFind所得之快照
+     * @returns {Object} 回傳檢核後之條件複本
      */
-    function hasRows(data) {
-        if (iseobj(data) || isearr(data)) {
-            return true
+    function takeFind(find) {
+        if (find.err !== undefined) {
+            throw find.err
         }
-        try {
-            return isarr(data) && data.length === 1 && isobj(data[0])
-        }
-        catch (err) {
-            return false
-        }
+        return find.v
     }
 
 
     /**
      * 判定data(insert、insertBulk、save、del之資料容器)是否不可讀(第557項, R23), 供四入口於hasRows判複本為沒有資料之後呼叫
-     * (複製[cloneDeep]階段之拋錯不經本函數, 一律由snap轉固定詞彙; 本函數只對[複製時可讀、其後才拋錯]之有狀態存取器可達)
+     * (複製階段之拋錯不經本函數, 一律由snapData轉固定詞彙; 本函數只對[複製時可讀、其後才拋錯]之有狀態存取器可達)
      * 註: 不可讀指原型鏈上之ownKeys等陷阱拋錯者、有狀態之Symbol.toStringTag拋錯者; 探針只置於判斷為無效之後(有效輸入不多讀)
      * 註: 自有鍵與原型鏈(iseobj之for...in讀取)只於標籤為[object Object]時探針,
      * 型別陣列、Buffer等非物件者iseobj不列舉其鍵, 此處亦不可列舉其全部索引(chkReadable之ownKeys對其列舉全部索引)
-     * 註: 輸入為cloneDeep之複本, 其自有屬性(含陣列元素與巢狀值)皆已為資料屬性, 故不另自讀陣列之[0]; 複製階段之巢狀不可讀值由snap統一轉固定詞彙(A3, 見R23)
+     * 註: 輸入為複本, 其自有屬性(含陣列元素與巢狀值)皆已為資料屬性, 故不另自讀陣列之[0]; 複製階段之巢狀不可讀值由snapData統一轉固定詞彙(A3, 見R23)
      *
      * @ignore
      * @param {*} data 輸入呼叫端給的data
@@ -704,6 +756,21 @@ function WOrmReladb(opt = {}) {
             return true //探針自身之讀取拋錯(如有狀態之存取器於探針期間才拋錯)亦屬不可讀
         }
         return false
+    }
+
+
+    /**
+     * 檢核批次內各元素皆為物件，有不是者(null、數字、字串、陣列等)拋出而整批拒絕(R44)
+     *
+     * @ignore
+     * @param {Object|Array} data 輸入數據之複本
+     * @returns {undefined} 無回傳值
+     */
+    function assertRows(data) {
+        let msg = chkRows(data)
+        if (msg !== null) {
+            throw ownErr(msg)
+        }
     }
 
 
@@ -1144,8 +1211,8 @@ function WOrmReladb(opt = {}) {
      * 註: 實例已關閉為終態，後續操作必然失敗，屬影響全部數據之整批性錯誤，
      * 故不得降為逐筆ok為0而整批resolve，亦不得以正常空結果(null、未命中、空陣列)回應——
      * 後者使[已關閉]與[查無資料]同形，去重類呼叫端將把每筆判為未存在而靜默fail-open
-     * 註: closeSequelize於關閉後將sequelize設為null，故據此判定即為精確訊號，
-     * 不須倚賴驅動層之錯誤訊息比對(連線管理器關閉後所拋者為原生Error而非sequelize之錯誤類別)
+     * 註: 逐實例判定(R43)：是否已關閉記於closeds，以實例之close函數為鍵，不看由哪一個操作物件取得，亦不倚賴驅動層之錯誤訊息；
+     * 認不出者(不是init()所得之物件)以本物件有無尚未關閉之實例判定
      * 註: 內部自行初始化者(instance為null)每次呼叫各自開關連線，不受本檢查影響
      *
      * @ignore
@@ -1159,8 +1226,12 @@ function WOrmReladb(opt = {}) {
             return
         }
 
+        //isClosed
+        let state = closeds.get(get(instance, 'close'))
+        let isClosed = state === undefined ? sqOpens.size === 0 : state.closed
+
         //check
-        if (sequelize === null) {
+        if (isClosed) {
             throw ownErr(`instance is closed, need to use init() to get a new instance`)
         }
 
@@ -1221,12 +1292,13 @@ function WOrmReladb(opt = {}) {
      *
      * @ignore
      * @param {Object} md 輸入資料表model物件
-     * @returns {Object} 回傳{attrs, pk}
+     * @returns {Object} 回傳{attrs, pk, dialect}
      */
     function getFindCtx(md) {
         return {
             attrs: get(md, 'rawAttributes', {}),
             pk: opt.pk,
+            dialect,
         }
     }
 
@@ -1369,7 +1441,7 @@ function WOrmReladb(opt = {}) {
      */
     function normPkOf(md, v) {
         let attrs = get(md, 'rawAttributes', {})
-        return normPk(v, getColKind(attrs, opt.pk), getColScale(attrs, opt.pk))
+        return normPk(v, getColKind(attrs, opt.pk), getColScale(attrs, opt.pk, dialect))
     }
 
 
@@ -1444,13 +1516,14 @@ function WOrmReladb(opt = {}) {
     /**
      * 初始化sequelize
      *
-     * 註: 初始化失敗(建構、加密設定、整理models等拋錯)者只關閉本次所建之實例並還原sequelize，呼叫端先前以本函數取得之實例與同時進行之其他呼叫皆不受影響；匯入model失敗者不拋錯而以回傳之err交出，其實例由呼叫本函數者關閉
+     * 註: 每次呼叫各自建立並持有自己之實例(R43)：所得之close只關閉該實例，可重複呼叫，不影響其他實例與同時進行之其他呼叫；關閉後以該實例呼叫各函數者整批reject
+     * 註: 初始化失敗(建構、加密設定、整理models等拋錯)者只關閉本次所建之實例；匯入model失敗者不拋錯而以回傳之err交出，其實例由呼叫本函數者關閉
      *
      * @memberOf WOrmReladb
      * @param {Boolean} [sync=false] 輸入當importModels匯入models時是否使用同步方式，將models資料變更至資料庫當中，此功能提供給createStorage之用
-     * @returns {Promise} 回傳Promise，resolve代表關閉成功，reject回傳錯誤訊息
+     * @returns {Promise} 回傳Promise，resolve回傳實例物件{mds,err,close}，close為關閉該實例之函數，reject回傳錯誤訊息
      */
-    async function initSequelize(sync = false) {
+    async function initSequelize(sync = false, isOut = false) { //isOut, 是否由init()交給呼叫端持有
         let err = null
 
         //optSeq
@@ -1489,17 +1562,16 @@ function WOrmReladb(opt = {}) {
         //mds
         let mds = null
 
-        //sq, 本次所建之實例; 加密設定須等待, 其間sequelize可能已被同時進行之另一次初始化換掉或被關閉而為null, 故本函數一律以sq操作
+        //sq, 本次所建之實例
         let sq = null
-
-        //sequelizeOld, 先前init所得而可能仍由呼叫端持有者
-        let sequelizeOld = sequelize
 
         //建構(缺少驅動等同步拋出)與sqlite加密設定之例外為外來值(加密設定失敗之錯誤含PRAGMA key敘述, 即帳號:密碼), 經diag.err後拋出(R-DIAG);
         //init之reject與各函數之整批reject皆源於此, 由各函數之outErr再經diag.err時已無憑證而回原物件
         try {
             sq = new Sequelize(opt.db, username, password, optSeq)
-            sequelize = sq
+            if (isOut) {
+                sqOpens.add(sq)
+            }
             fixWriteSql(sq, dialect)
             if (dialect === 'mssql') {
                 sq.addHook('beforeQuery', fixEmptyBinary)
@@ -1510,12 +1582,17 @@ function WOrmReladb(opt = {}) {
             }
 
             //importModels, model完全沒有主鍵設定時以opt.pk欄為主鍵(只於記憶體內補上), 否則sequelize無法匯入(有id欄)或自行加上資料表所無之id欄(無id欄); 其錯誤只進診斷輸出之細節, 對外為本套件之固定訊息err
-            let r = await pm2resolve(importModels)(opt.fdModels, sq, opt.cl, { sync, type: opt.modelType, pk: opt.pk })
+            let isLoadErr = false
+            let onLoadErr = () => {
+                isLoadErr = true
+            }
+            let r = await pm2resolve(importModels)(opt.fdModels, sq, opt.cl, { sync, type: opt.modelType, pk: opt.pk, onLoadErr })
 
-            //check
+            //check, model檔存在而載入失敗者另有訊息(R45): 檔案已有, 不應叫使用端去產生
             if (r.state === 'error') {
                 diag('can not import model', { cl: opt.cl, ...diag.brief(r.msg) }, () => r)
-                err = `can not import model: ${opt.cl}, need to use genModelsByDB, genModelsByTabs or create ${opt.cl}.${opt.modelType}`
+                let file = `${opt.cl}.${opt.modelType}`
+                err = `can not import model: ${opt.cl}, ${isLoadErr ? `failed to load ${file}` : `need to use genModelsByDB, genModelsByTabs or create ${file}`}`
             }
 
             //mds
@@ -1533,14 +1610,7 @@ function WOrmReladb(opt = {}) {
 
             //check, 建構失敗者無新實例; 其餘只關閉sq, 加密設定失敗時其連線已開啟, 不關閉則檔案被占用
             if (sq !== null) {
-
-                //還原, 只於sequelize仍為sq時; 還原所得者亦已失敗(同時進行之另一次初始化)時續往前取, 不留下已關閉者
-                sqPrevs.set(sq, sequelizeOld)
-                while (sqPrevs.has(sequelize)) {
-                    sequelize = sqPrevs.get(sequelize)
-                }
-
-                //closeSq
+                sqOpens.delete(sq)
                 try {
                     await closeSq(sq)
                 }
@@ -1553,13 +1623,39 @@ function WOrmReladb(opt = {}) {
             throw diag.err(errSeq)
         }
 
-        return {
-            mds,
-            err,
-            close: () => {
-                return closeSequelize('external')
-            },
+        return { mds, err, close: genClose(sq) }
+    }
+
+
+    /**
+     * 產生關閉指定sequelize實例之函數
+     * 註: 可重複呼叫(R43)：已關閉者直接resolve，關閉進行中者共用同一次；關閉失敗者仍視為未關閉，可再呼叫
+     *
+     * @ignore
+     * @param {Object} sq 輸入sequelize實例
+     * @returns {Function} 回傳關閉函數，其回傳之Promise，resolve代表關閉成功，reject回傳錯誤訊息
+     */
+    function genClose(sq) {
+        let state = { closed: false }
+        let pmClose = null
+        let run = async () => {
+            try {
+                await closeSq(sq)
+                state.closed = true
+                sqOpens.delete(sq)
+            }
+            finally {
+                pmClose = null
+            }
         }
+        let close = async () => {
+            if (!state.closed) {
+                pmClose = pmClose ?? run()
+                await pmClose
+            }
+        }
+        closeds.set(close, state)
+        return close
     }
 
 
@@ -1580,7 +1676,7 @@ function WOrmReladb(opt = {}) {
             await sq.close()
         }
         catch (err) {
-            throw diag.err(err) //驅動之關閉錯誤為外來值(R-DIAG); 各函數之finally、init回傳之close與initSequelize失敗時皆經此
+            throw diag.err(err) //驅動之關閉錯誤為外來值(R-DIAG); 各實例之close與initSequelize失敗時皆經此
         }
     }
 
@@ -1599,36 +1695,20 @@ function WOrmReladb(opt = {}) {
 
 
     /**
-     * 關閉sequelize
-     *
-     * @memberOf WOrmReladb
-     * @returns {Promise} 回傳Promise，resolve代表關閉成功，reject回傳錯誤訊息
-     */
-    async function closeSequelize(from) {
-        if (sequelize !== null) {
-            await closeSq(sequelize)
-            //console.log(from, 'sequelize.close()')
-        }
-        sequelize = null
-        //console.log(from, 'sequelize = null')
-    }
-
-
-    /**
-     * 寫入函數與createStorage結束時關閉sequelize，關閉失敗只進診斷輸出
+     * 寫入函數與createStorage結束時關閉其自行初始化之實例，關閉失敗只進診斷輸出
      * 註: 此時資料庫之結果已確定，若以關閉之錯誤reject，呼叫端會誤判為未寫入而重做；操作本身失敗者，原錯誤亦不得被關閉之錯誤取代
      * 註: select、selectByPk與呼叫端自行關閉實例者不經此，關閉失敗仍為reject
      *
      * @ignore
+     * @param {Object} si 輸入initSequelize所得之實例物件
      * @param {String} mode 輸入操作別字串
      * @returns {Promise} 回傳Promise，恆resolve
      */
-    async function closeAfterWrite(mode) {
+    async function closeAfterWrite(si, mode) {
         try {
-            await closeSequelize(mode)
+            await si.close()
         }
         catch (err) {
-            sequelize = null
             diagCloseFailed(mode, err)
         }
     }
@@ -1637,14 +1717,17 @@ function WOrmReladb(opt = {}) {
     /**
      * 產生交易transaction狀態物件，當使用transaction時資料庫會上鎖，只能供調用的連線操作處理
      *
+     * 註: 開於最近一次init()所得而尚未關閉之實例(R43)，須與該實例一併傳入各函數；沒有此種實例者reject(invalid sequelize)
+     *
      * @memberOf WOrmReladb
      * @returns {Promise} 回傳Promise，resolve回傳交易transaction物件，reject回傳錯誤訊息
      */
     async function genTransaction() {
         let t
-        if (sequelize !== null) {
+        let sq = [...sqOpens].pop()
+        if (sq !== undefined) {
             try {
-                t = await sequelize.transaction() //使用Unmanaged transaction (then-callback)
+                t = await sq.transaction() //使用Unmanaged transaction (then-callback)
             }
             catch (err) {
                 throw diag.err(err) //開啟交易失敗(連線等)為外來值(R-DIAG); 'invalid sequelize'為本套件之固定詞彙, 不經遮罩
@@ -1688,7 +1771,7 @@ function WOrmReladb(opt = {}) {
      * @param {Object} [option.transaction=null] 輸入交易(transaction)物件，預設為null
      * @returns {Promise} 回傳Promise，resolve回傳數據陣列，reject回傳錯誤訊息
      */
-    async function select(find = {}, option = {}) {
+    async function select(find, option) { //find、option為呼叫當下之快照(見snapFind、snapOpt)
 
         //instance, transaction, option讀取拋錯(容器不可讀或成員為存取器而拋錯)者於入口階段整批reject, error事件恰一次(R23)
         let instance = null
@@ -1726,8 +1809,8 @@ function WOrmReladb(opt = {}) {
             //check, 實例已關閉屬整批性錯誤, 於入口快速失敗
             procClosed(instance)
 
-            //chkFindShape, 條件形狀不合法者(系列白名單, R11)於載入model與建立sequelize實例之前即拋錯: 不連線、不送出任何SQL, reject並發出error事件; 其後只使用檢核後之複本
-            let fd = chkFindShape(find)
+            //takeFind, 條件形狀不合法者(系列白名單, R11)於載入model與建立sequelize實例之前即拋錯: 不連線、不送出任何SQL, reject並發出error事件; 其後只使用檢核後之複本
+            let fd = takeFind(find)
 
             //initSequelize, 內部自動初始化須在try內: 其例外(如驅動缺失)與si.err同屬整批性錯誤, 方能於reject前發出error事件, model匯入失敗者其sequelize由finally關閉
             if (instance === null) {
@@ -1772,9 +1855,9 @@ function WOrmReladb(opt = {}) {
             //resetTxUuid
             await resetTxUuid(txRoot, 'select')
 
-            //closeSequelize
+            //close
             if (instance === null && inited) { //內部自動初始化得close
-                await closeSequelize('select')
+                await si.close()
             }
 
         }
@@ -1808,7 +1891,7 @@ function WOrmReladb(opt = {}) {
      * @param {Object} [option.transaction=null] 輸入交易(transaction)物件，預設為null
      * @returns {Promise} 回傳Promise，resolve回傳數據物件，若無此主鍵或主鍵值無效則回傳null，reject回傳錯誤訊息
      */
-    async function selectByPk(pk, option = {}) {
+    async function selectByPk(pk, option) { //pk、option為呼叫當下之快照(見snapPk、snapOpt)
 
         //instance, transaction, option讀取拋錯(容器不可讀或成員為存取器而拋錯)者於入口階段整批reject, error事件恰一次(R23)
         let instance = null
@@ -1834,9 +1917,9 @@ function WOrmReladb(opt = {}) {
         //含孤立代理碼元或NUL之字串亦為無效(R13); 只收原始值: 包裝物件(new String、new Number)為物件而非字串或數值, 不拆包裝而為無效(第557項全族對齊輪)
         //無效者(normPk不讀取物件之任何成員)再以chkReadable分辨[不可讀]與[可讀而非有效](有效之字串與有限數字不多讀): 不可讀之主鍵值(已撤銷之Proxy、Symbol.toStringTag拋錯者等)為整批性錯誤:
         //reject且error事件恰一次、data為null, 訊息固定詞彙invalid pk: must be a readable value(R23; 共同規則四.5); 可讀而非字串、非數字者(含包裝物件)仍回null(不變)
-        let r0 = normPk(pk, 'any')
+        let r0 = normPk(pk.v, 'any')
         if (r0.kind !== 'ok') {
-            if (pk !== null && (typeof pk === 'object' || typeof pk === 'function') && chkReadable(pk) !== '') {
+            if (!pk.isReadable) {
                 return rejectIn('selectByPk', ownErr(getUnreadableMsg('pk')))
             }
             return null
@@ -1923,9 +2006,9 @@ function WOrmReladb(opt = {}) {
             //resetTxUuid
             await resetTxUuid(txRoot, 'selectByPk')
 
-            //closeSequelize
+            //close
             if (instance === null && inited) { //內部自動初始化得close
-                await closeSequelize('selectByPk')
+                await si.close()
             }
 
         }
@@ -1996,7 +2079,7 @@ function WOrmReladb(opt = {}) {
      * @param {Boolean} [option.returnList=false] 輸入是否改回逐筆結果陣列布林值，預設false
      * @returns {Promise} 回傳Promise，resolve回傳插入結果{n,nInserted,ok}，或於returnList開啟時回傳[{n,nInserted,ok}]，reject回傳錯誤訊息
      */
-    async function insert(data, option = {}) {
+    async function insert(data, option) { //data為呼叫當下之複本, option為呼叫當下之快照(見copyRows、snapOpt)
 
         //returnList, 回傳形式之切換為靜態, 僅由本選項之取值決定, 不因數據內容或執行結果而變
         //option讀取拋錯(容器不可讀或成員為存取器而拋錯)者於入口階段整批reject, error事件恰一次(R23)
@@ -2068,7 +2151,8 @@ function WOrmReladb(opt = {}) {
             //chkWf, 主鍵與資料之字串良構(孤立代理碼元、主鍵之NUL)逐筆檢核(R13): 先於連線、model載入與任何寫入, 檢查之物件即cloneDeep後之複本且其後只使用該複本;
             //任一筆不合格即整批拋出(以索引最小者為準)而不寫入任何一筆, 不隨autoGenPk改變, 不以自動產生之主鍵取代不合格之主鍵;
             //strictPk(R22): 主鍵[給了而非字串或有限數字](布林、物件、陣列、NaN、±Infinity、BigInt、Symbol、Date等)同屬不合格, 不被當成[未帶]而以自動產生之主鍵取代; [未帶]只有undefined、null、空字串
-            let bads = chkWf(isarr(data) ? data : [data], opt.pk, true, true)
+            assertRows(data) //先於主鍵與字串之檢核(R44)
+            let bads = chkWf(Array.isArray(data) ? data : [data], opt.pk, true, true)
             let iBad = bads.findIndex((v) => v !== null)
             if (iBad >= 0) {
                 throw ownErr(bads[iBad])
@@ -2084,7 +2168,7 @@ function WOrmReladb(opt = {}) {
             let md = getMd(si)
 
             //check
-            if (!isarr(data)) {
+            if (!Array.isArray(data)) {
                 data = [data]
             }
 
@@ -2164,9 +2248,9 @@ function WOrmReladb(opt = {}) {
             //resetTxUuid
             await resetTxUuid(txRoot, 'insert')
 
-            //closeSequelize
+            //close
             if (instance === null && inited) { //內部自動初始化得close
-                await closeAfterWrite('insert')
+                await closeAfterWrite(si, 'insert')
             }
 
         }
@@ -2216,7 +2300,7 @@ function WOrmReladb(opt = {}) {
      * @param {Object} [option.transaction=null] 輸入交易(transaction)物件，預設為null
      * @returns {Promise} 回傳Promise，resolve回傳插入結果{n,nInserted,ok}，reject回傳錯誤訊息
      */
-    async function insertBulk(data, option = {}) {
+    async function insertBulk(data, option) { //data為呼叫當下之複本, option為呼叫當下之快照(見copyRows、snapOpt)
 
         //check, 判為沒有資料後以探針分辨[不可讀]與[型別不符](R23): 不可讀者整批reject(error事件恰一次), 可讀者於選項檢核之後才回傳空結果(R37)
         let bRows = hasRows(data)
@@ -2277,7 +2361,8 @@ function WOrmReladb(opt = {}) {
 
             //chkWf, 主鍵與資料之字串良構(孤立代理碼元、主鍵之NUL)逐筆檢核(R13): 先於連線、model載入與任何寫入, 檢查之物件即cloneDeep後之複本且其後只使用該複本;
             //任一筆不合格即整批拋出(以索引最小者為準)而不寫入任何一筆, 不隨autoGenPk改變, 不以自動產生之主鍵取代不合格之主鍵; strictPk見insert(R22)
-            let bads = chkWf(isarr(data) ? data : [data], opt.pk, true, true)
+            assertRows(data) //先於主鍵與字串之檢核(R44)
+            let bads = chkWf(Array.isArray(data) ? data : [data], opt.pk, true, true)
             let iBad = bads.findIndex((v) => v !== null)
             if (iBad >= 0) {
                 throw ownErr(bads[iBad])
@@ -2293,7 +2378,7 @@ function WOrmReladb(opt = {}) {
             let md = getMd(si)
 
             //check
-            if (!isarr(data)) {
+            if (!Array.isArray(data)) {
                 data = [data]
             }
 
@@ -2366,9 +2451,9 @@ function WOrmReladb(opt = {}) {
             //resetTxUuid
             await resetTxUuid(txRoot, 'insertBulk')
 
-            //closeSequelize
+            //close
             if (instance === null && inited) { //內部自動初始化得close
-                await closeAfterWrite('insertBulk')
+                await closeAfterWrite(si, 'insertBulk')
             }
 
         }
@@ -2389,7 +2474,7 @@ function WOrmReladb(opt = {}) {
     /**
      * 去除一列內值為undefined之欄位，令其與未給相同(R38)
      * 註: sequelize寫入時自行略過值為undefined之欄，惟新增時仍以undefined呼叫model自訂之setter，其所設之值會被存入，故先去除
-     * 註: 沒有此類欄位者原樣回傳；列為陣列者亦原樣回傳，由sequelize依既有方式拒絕
+     * 註: 沒有此類欄位者原樣回傳
      *
      * @ignore
      * @param {Object} v 輸入數據物件
@@ -2397,7 +2482,7 @@ function WOrmReladb(opt = {}) {
      */
     function dropUndef(v) {
         let ks = keys(v).filter((k) => v[k] === undefined)
-        if (ks.length === 0 || isarr(v)) {
+        if (ks.length === 0) {
             return v
         }
         let r = { ...v }
@@ -2653,7 +2738,7 @@ function WOrmReladb(opt = {}) {
      * @param {boolean} [option.autoInsert=true] 輸入是否於儲存時發現原本無數據，則自動改以插入處理，預設為true，只有false不插入，非布林值視為未給而用預設
      * @returns {Promise} 回傳Promise，resolve回傳與輸入等長之儲存結果陣列[{n,nInserted,nModified,ok}]，reject回傳錯誤訊息
      */
-    async function save(data, option = {}) {
+    async function save(data, option) { //data為呼叫當下之複本, option為呼叫當下之快照(見copyRows、snapOpt)
 
         //check, 判為沒有資料後以探針分辨[不可讀]與[型別不符](R23): 不可讀者整批reject(error事件恰一次), 可讀者於選項檢核之後才回傳空陣列(R37)
         let bRows = hasRows(data)
@@ -2719,7 +2804,8 @@ function WOrmReladb(opt = {}) {
 
             //chkWf, 主鍵與資料之字串良構(孤立代理碼元、主鍵之NUL)逐筆檢核(R13): 先於連線、model載入與任何讀取、寫入、刪除, 檢查之物件即cloneDeep後之複本且其後只使用該複本;
             //不合格者為該筆失敗(ok為0附err, 同批其他筆照常), bads為逐筆訊息(合格者為null); 不隨autoGenPk改變; strictPk見insert(R22): 給了而非字串或有限數字之主鍵亦為該筆失敗
-            let bads = chkWf(isarr(data) ? data : [data], opt.pk, true, true)
+            assertRows(data) //先於主鍵與字串之檢核(R44)
+            let bads = chkWf(Array.isArray(data) ? data : [data], opt.pk, true, true)
             let nOk = bads.filter((v) => v === null).length
 
             //initSequelize, 內部自動初始化須在try內: 其例外(如驅動缺失)與si.err同屬整批性錯誤, 方能於reject前發出error事件, model匯入失敗者其sequelize由finally關閉; 全部不合格者無須連線
@@ -2732,7 +2818,7 @@ function WOrmReladb(opt = {}) {
             let md = si === null ? null : getMd(si)
 
             //check
-            if (!isarr(data)) {
+            if (!Array.isArray(data)) {
                 data = [data]
             }
 
@@ -2778,9 +2864,9 @@ function WOrmReladb(opt = {}) {
             //resetTxUuid
             await resetTxUuid(txRoot, 'save')
 
-            //closeSequelize
+            //close
             if (instance === null && inited) { //內部自動初始化得close
-                await closeAfterWrite('save')
+                await closeAfterWrite(si, 'save')
             }
 
         }
@@ -2824,7 +2910,7 @@ function WOrmReladb(opt = {}) {
      * @param {Object} [option.transaction=null] 輸入交易(transaction)物件，預設為null
      * @returns {Promise} 回傳Promise，resolve回傳與輸入等長之刪除結果陣列[{n,nDeleted,ok}]，reject回傳錯誤訊息
      */
-    async function del(data, option = {}) {
+    async function del(data, option) { //data為呼叫當下之複本, option為呼叫當下之快照(見copyRows、snapOpt)
 
         //check, 判為沒有資料後以探針分辨[不可讀]與[型別不符](R23): 不可讀者整批reject(error事件恰一次), 可讀者於選項檢核之後才回傳空陣列(R37)
         let bRows = hasRows(data)
@@ -2885,7 +2971,7 @@ function WOrmReladb(opt = {}) {
 
             //chkWf, 主鍵之字串良構(孤立代理碼元、主鍵之NUL)逐筆檢核(R13): 先於連線、model載入與任何讀取、寫入、刪除, 檢查之物件即cloneDeep後之複本且其後只使用該複本;
             //不合格者為該筆失敗(ok為0附err, 同批其他筆照常), bads為逐筆訊息(合格者為null); 不隨autoGenPk改變
-            let bads = chkWf(isarr(data) ? data : [data], opt.pk, false)
+            let bads = chkWf(Array.isArray(data) ? data : [data], opt.pk, false)
             let nOk = bads.filter((v) => v === null).length
 
             //initSequelize, 內部自動初始化須在try內: 其例外(如驅動缺失)與si.err同屬整批性錯誤, 方能於reject前發出error事件, model匯入失敗者其sequelize由finally關閉; 全部不合格者無須連線
@@ -2898,7 +2984,7 @@ function WOrmReladb(opt = {}) {
             let md = si === null ? null : getMd(si)
 
             //check
-            if (!isarr(data)) {
+            if (!Array.isArray(data)) {
                 data = [data]
             }
 
@@ -2908,8 +2994,8 @@ function WOrmReladb(opt = {}) {
                 //rest
                 let rest = null
 
-                //check, 主鍵字串不合格之筆為該筆失敗: 不送查詢, 同批其他筆照常
-                if (bads[k] !== null) {
+                //check, 主鍵字串不合格之筆為該筆失敗: 不送查詢, 同批其他筆照常; 不是物件之元素沒有主鍵, 由其後處置
+                if (bads[k] !== null && isRow(v)) {
                     rest = {
                         n: 0,
                         nDeleted: 0,
@@ -2920,8 +3006,8 @@ function WOrmReladb(opt = {}) {
                     return rest
                 }
 
-                //pkv
-                let pkv = get(v, opt.pk)
+                //pkv, 不是物件之元素沒有主鍵(R44)
+                let pkv = isRow(v) ? get(v, opt.pk) : undefined
 
                 //check, 未帶有效主鍵者不補值亦不送查詢, 直接視為該筆無法處理; 主鍵只認自有可列舉之資料屬性(第569項, R25):
                 //繼承(原型鏈上)或自有不可列舉者視為未帶, 不得以讀得之繼承值刪除庫內同值之列; 先以既有路徑取值, 值無效即短路不查描述子
@@ -3018,9 +3104,9 @@ function WOrmReladb(opt = {}) {
             //resetTxUuid
             await resetTxUuid(txRoot, 'del')
 
-            //closeSequelize
+            //close
             if (instance === null && inited) { //內部自動初始化得close
-                await closeAfterWrite('del')
+                await closeAfterWrite(si, 'del')
             }
 
         }
@@ -3069,7 +3155,7 @@ function WOrmReladb(opt = {}) {
      * @param {Object} [option.transaction=null] 輸入交易(transaction)物件，預設為null
      * @returns {Promise} 回傳Promise，resolve回傳刪除結果{n,nDeleted,ok}，reject回傳錯誤訊息
      */
-    async function delAll(find = {}, option = {}) {
+    async function delAll(find, option) { //find、option為呼叫當下之快照(見snapFind、snapOpt)
 
         //instance, transaction, option讀取拋錯(容器不可讀或成員為存取器而拋錯)者於入口階段整批reject, error事件恰一次(R23)
         let instance = null
@@ -3114,8 +3200,8 @@ function WOrmReladb(opt = {}) {
             //viewTx, 其後一律以替身傳給sequelize, 令hook以options.transaction所開之巢狀交易不影響呼叫端之交易樹(R33)
             transaction = viewTx(transaction)
 
-            //chkFindShape, 條件形狀不合法者(系列白名單, R11)於載入model與建立sequelize實例之前即拋錯: 不連線、不送出任何SQL、不刪除任何數據; 其後只使用檢核後之複本
-            let fd = chkFindShape(find)
+            //takeFind, 條件形狀不合法者(系列白名單, R11)於載入model與建立sequelize實例之前即拋錯: 不連線、不送出任何SQL、不刪除任何數據; 其後只使用檢核後之複本
+            let fd = takeFind(find)
 
             //initSequelize, 內部自動初始化須在try內: 其例外(如驅動缺失)與si.err同屬整批性錯誤, 方能於reject前發出error事件, model匯入失敗者其sequelize由finally關閉
             if (instance === null) {
@@ -3166,9 +3252,9 @@ function WOrmReladb(opt = {}) {
             //resetTxUuid
             await resetTxUuid(txRoot, 'delAll')
 
-            //closeSequelize
+            //close
             if (instance === null && inited) { //內部自動初始化得close
-                await closeAfterWrite('delAll')
+                await closeAfterWrite(si, 'delAll')
             }
 
         }
@@ -3189,6 +3275,8 @@ function WOrmReladb(opt = {}) {
     /**
      * 創建sqlite資料庫檔案
      *
+     * 註: opt.useStable為true時經佇列執行，可與其他函數同時呼叫(R43)
+     *
      * @memberOf WOrmReladb
      * @returns {Promise} 回傳Promise，resolve回傳創建結果，reject回傳錯誤訊息
      */
@@ -3200,8 +3288,8 @@ function WOrmReladb(opt = {}) {
         //initSequelize
         let si = await initSequelize(true)
 
-        //closeSequelize
-        await closeAfterWrite('createStorage')
+        //close
+        await closeAfterWrite(si, 'createStorage')
 
         //check
         if (si.err) {
@@ -3282,7 +3370,7 @@ function WOrmReladb(opt = {}) {
         let storageCallRaw
         try {
             option.database = getLoc('db', option.db, opt.db, noPath)
-            option.directory = getLoc('fdModels', option.fdModels, opt.fdModels)
+            option.directory = path.resolve(getLoc('fdModels', option.fdModels, opt.fdModels)) //於呼叫當下解析(R46)
             storageCallRaw = getStorage(option.storage)
             if (option.dialect === 'sqlite') {
                 chkStorageSqlite(storageCallRaw)
@@ -3337,10 +3425,12 @@ function WOrmReladb(opt = {}) {
      *
      * 建立資料夾失敗同步throw invalid fd: can not create the folder(不寫任何檔)；某檔寫出失敗則先記錄診斷輸出再同步throw can not write model file (file 第幾個 of 共幾個, 其前已寫出幾個)，已寫出者不回復、其後之表不寫(前版只記錄而繼續，呼叫端無從得知)，訊息不含路徑與系統錯誤原文
      *
+     * fd為undefined或null者為未給而用預設；給了而不是有內容之字串(空字串、數字、物件等)、含孤立代理字元、任一段以點結尾者，於建立資料夾之前同步throw固定詞彙invalid fd: must be a non-empty string、string contains lone surrogate、must not end with a dot(R46)
+     *
      * fd、tabs、tabs內之欄位型別與opt不可讀(已撤銷之Proxy、Symbol.toStringTag或ownKeys陷阱拋錯之物件，或成員為存取器而拋錯者)時，於建立資料夾與寫出任何檔案之前同步throw固定詞彙invalid fd、invalid tabs、invalid opt、invalid opt.type: must be a readable value(不含原例外文字；第557項, R23)，不被當成未給而寫入預設資料夾，亦不把不可讀之值當型別字串寫入models檔
      *
      * @memberOf WOrmReladb
-     * @param {String} [fd='./models'] 輸入models儲存的資料夾名稱字串，預設'./models'
+     * @param {String} [fd='./models'] 輸入models儲存的資料夾名稱字串，未給(undefined、null)者為預設'./models'，給了而無效者同步throw
      * @param {Object} [tabs={}] 輸入各資料表物件，預設{}
      * @param {Object} [opt={}] 輸入設定物件，預設{}
      * @param {String} [opt.type='js'] 輸入資料表類型字串，預設'js'
@@ -3351,55 +3441,43 @@ function WOrmReladb(opt = {}) {
 
 
     //bind
-    ee.createStorage = createStorage
     ee.genModelsByDB = genModelsByDB
     ee.genModelsByTabs = genModelsByTabs
-    ee.init = initSequelize
-    // ee.close = () => {
-    //     return closeSequelize('external')
-    // }
+    ee.init = (sync) => {
+        return initSequelize(sync, true)
+    }
     ee.genTransaction = genTransaction
 
 
-    //cloneRows, 複製數據(cloneData, 含位元組值之內容), 且同一物件於陣列內出現多次者, 其第二次起另行複製, 令各次出現各為一列(R37):
-    //複製時保留陣列內之共用參照, 於其上補主鍵即數列得同一主鍵; 只另複製重複者, 其餘各列與修前相同
-    let cloneRows = (data) => {
-        let d = cloneData(data)
-        if (!isarr(d)) {
-            return d
-        }
-        let hs = new Set()
-        for (let i = 0; i < d.length; i++) {
-            let v = d[i]
-            if (!isObject(v)) { //原始值沒有參照, 不致共用
-                continue
-            }
-            if (hs.has(v)) {
-                d[i] = cloneRow(v)
-            }
-            hs.add(v)
-        }
-        return d
+    //snapPk, selectByPk之主鍵於呼叫當下之快照(R42): 有效者為原始值而不會被改動, 其餘只須於呼叫當下判定可讀與否
+    let snapPk = (pk) => {
+        let isObj = pk !== null && (typeof pk === 'object' || typeof pk === 'function')
+        return { v: pk, isReadable: !isObj || chkReadable(pk) === '' }
     }
 
-    //snap, 數據於呼叫當下即同步複製(R13): useStable時各函數經佇列延後執行(pmQueue於執行前delay), 若於函數內才複製,
-    //呼叫端於呼叫後立即改動原數據(如重用同一陣列)會影響實際檢核與寫入之值; 函數內只使用此複本, 檢核與寫入皆作用於同一份複本
-    //第557項全族對齊輪(R23, A3): 複製(cloneDeep)拋錯者, 不論data容器本身不可讀(已撤銷之Proxy、ownKeys陷阱與Symbol.toStringTag拋錯者等)、
-    //巢狀值不可讀(id屬性、列之成員、陣列元素、u8a等欄為已撤銷之Proxy或拋錯之存取器)、或可讀而無法複製(原型為null之Date、過深之巢狀等), 一律轉固定詞彙invalid data: must be a readable value,
-    //走與頂層不可讀相同之通道(整批reject, error事件恰一次且data為null, 不連線、不寫入、資料庫不變), 不補值; 複製處之catch不分辨頂層與巢狀、不可讀與無法複製,
-    //不轉出呼叫端數據所拋之文字(共同規則四.2、四.3); 長度1與長度>=2之陣列元素存取器同一處置
-    //範圍止於複製處: 複製之後才讀取原型存取器、繼承之存取器等所拋之外來錯誤維持各函數既有之診斷出口(經diag.err), 不擴大(已知限制, R23)
-    let snap = (mode, fn) => {
-        return function(data, ...rest) {
-            let d
+    //snap, 引數於呼叫當下即同步取快照(R13、R42): useStable時各函數經佇列延後執行(pmQueue於執行前delay), 若於函數內才讀取,
+    //呼叫端於呼叫後立即改動原物件(如重用同一陣列)會影響實際檢核與執行之值; 函數內只使用快照, 檢核與寫入皆作用於同一份複本
+    //snapArg, 第一個引數取快照之函數; 其餘為option
+    let snap = (mode, snapArg, fn) => {
+        return function(arg, option) {
+            let a
             try {
-                d = cloneRows(data)
+                a = snapArg(arg)
             }
             catch (err) {
                 return procUnreadableData(mode)
             }
-            return fn(d, ...rest)
+            return fn(a, snapOpt(mode, option))
         }
+    }
+
+    //snapData, 數據之快照: 各列之深層複本, 繼承之存取器已遮蔽(見copyRows)
+    //第557項全族對齊輪(R23, A3): 複製拋錯者, 不論data容器本身不可讀(已撤銷之Proxy、ownKeys陷阱與Symbol.toStringTag拋錯者等)、
+    //巢狀值不可讀(id屬性、列之成員、陣列元素、u8a等欄為已撤銷之Proxy或拋錯之存取器)、或可讀而無法複製(原型為null之Date、緩衝區已分離之位元組值、過深之巢狀等), 一律轉固定詞彙invalid data: must be a readable value,
+    //走與頂層不可讀相同之通道(整批reject, error事件恰一次且data為null, 不連線、不寫入、資料庫不變), 不補值; 不分辨頂層與巢狀、不可讀與無法複製,
+    //不轉出呼叫端數據所拋之文字(共同規則四.2、四.3)
+    let snapData = (data) => {
+        return copyRows(data, opt.pk)
     }
 
     if (opt.useStable) {
@@ -3407,36 +3485,25 @@ function WOrmReladb(opt = {}) {
         //若沒管控:
         //mssql就是先執行先贏
         //Sqlite有機會無法儲存, 或是出錯[Error: SQLITE_MISUSE: bad parameter or other API misuse]或[Error: SQLITE_MISUSE: Database handle is closed]
-        ee.select = function() {
-            return pmq(select, ...arguments)
-        }
-        ee.selectByPk = function() {
-            return pmq(selectByPk, ...arguments)
-        }
-        ee.insert = snap('insert', (...args) => {
-            return pmq(insert, ...args)
-        })
-        ee.insertBulk = snap('insertBulk', (...args) => {
-            return pmq(insertBulk, ...args)
-        })
-        ee.save = snap('save', (...args) => {
-            return pmq(save, ...args)
-        })
-        ee.del = snap('del', (...args) => {
-            return pmq(del, ...args)
-        })
-        ee.delAll = function() {
-            return pmq(delAll, ...arguments)
-        }
+        let queue = (fn) => (...args) => pmq(fn, ...args)
+        ee.createStorage = queue(createStorage)
+        ee.select = snap('select', snapFind, queue(select))
+        ee.selectByPk = snap('selectByPk', snapPk, queue(selectByPk))
+        ee.insert = snap('insert', snapData, queue(insert))
+        ee.insertBulk = snap('insertBulk', snapData, queue(insertBulk))
+        ee.save = snap('save', snapData, queue(save))
+        ee.del = snap('del', snapData, queue(del))
+        ee.delAll = snap('delAll', snapFind, queue(delAll))
     }
     else {
-        ee.select = select
-        ee.selectByPk = selectByPk
-        ee.insert = snap('insert', insert)
-        ee.insertBulk = snap('insertBulk', insertBulk)
-        ee.save = snap('save', save)
-        ee.del = snap('del', del)
-        ee.delAll = delAll
+        ee.createStorage = createStorage
+        ee.select = snap('select', snapFind, select)
+        ee.selectByPk = snap('selectByPk', snapPk, selectByPk)
+        ee.insert = snap('insert', snapData, insert)
+        ee.insertBulk = snap('insertBulk', snapData, insertBulk)
+        ee.save = snap('save', snapData, save)
+        ee.del = snap('del', snapData, del)
+        ee.delAll = snap('delAll', snapFind, delAll)
     }
 
     return ee

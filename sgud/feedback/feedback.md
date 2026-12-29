@@ -57,3 +57,9 @@
 | 2026-12-27 | 全域技能 | role-coder-for-test、role-coder-for-validate 之 `references/對拍工具.md` | #51 建議補兩條:①有效輸入之新舊對拍除存入內容、回傳、事件外,另計使用端回呼(setter、hook、驗證函數)之次數與次序;②涉及 `Buffer` 或外部複製函數之改動,須以打包後之 dist 實跑一次,`src` 全綠看不出 | 本輪 setter 多執行一次由外審以計數發現;dist 之 `cloneDeep` 共用記憶體見 #47 |
 | 2026-12-27 | 自有套件(統一規格 T14) | 已處理(R40 之 8.;T14 已註明此例外) | #52 Windows 上 sqlite 開檔時去除檔名之結尾空白,`k` 與 `k ` 為同一檔;`opt.storage` 之最末段以半形空白結尾者改為拒絕,資料夾名之結尾空白照收 | `src/WOrmReladb.mjs` `chkFileName`;`test/unit-storeopt.test.mjs` 規則 8 |
 | 2026-12-27 | 本套件 | 已處理(R40 之 9.;R30 RD5) | #53 `genModelsByDB` 之 `option.db`、`option.fdModels`、`option.storage` 給了而無效者改為拒絕,不沿用建構時之值 | `src/WOrmReladb.mjs` `genModelsByDB`;`test/unit-gendb-loc.test.mjs` |
+| 2026-12-29 | 自有套件 | 本套件與 w-orm-mdb | #54 已處理(承接 #42 ②、#47、#48):數據之深層複製改用 wsemi `cloneData`,`src/cloneData.mjs` 已刪除;列之複製與遮蔽由 `src/copyRows.mjs`、`src/hasRows.mjs` 擔任,兩套件逐字相同,是否收為 wsemi 之共用函數請裁示 | R44;`test/unit-cvbytes.test.mjs` |
+| 2026-12-29 | 自有套件 | wsemi `chkOrmData` | #55 走訪時讀取繼承而來之可列舉鍵,會執行原型上之存取器(其副作用可改寫尚未檢核或已檢核之欄位)。建議增「只走自有可列舉之鍵」之選項;現於本套件之複本上逐層遮蔽繼承之存取器代之 | `src/copyRows.mjs` 之 `hideAccessors`;`test/api-callsnap.mjs` R44-1 |
+| 2026-12-29 | 自有套件 | wsemi `cloneData` | #56 ①帶自訂 `Symbol.toStringTag` 之物件原樣交回而不複製(lodash 之行為),複本仍與來源共用;②來自他領域之 `Date`、`Map`、`Set`、`ArrayBuffer`、`SharedArrayBuffer`,複本之原型仍為他領域者,其後以 `instanceof` 判定者不認得。建議兩者皆於該函數處置;現於本套件之 `cloneRow`、`toLocal` 代之 | `src/copyRows.mjs`;R44 之 4. 與〈已知限制〉 |
+| 2026-12-29 | 自有套件 | w-orm-* 各套件 | #57 `find` 之快照不宜先以 `cloneData` 複製再檢核(只有不可列舉之鍵者複製後為 `{}`,`delAll` 刪除全部);應取 `cvOrmFind` 之回傳值。採該作法之他套件宜以「不可列舉之鍵」「存取器」兩案查證 | R42 之 3. |
+| 2026-12-29 | 全域設定 | 主控之機械變異工具 `mutcheck` | #58 `--custom` 之各項皆給了 `tests` 而未給 `--test-files` 時,基準仍跑整套 `npm test`(本套件因此起了 MSSQL 容器)。建議基準改跑各項 `tests` 之聯集,或於開跑時提示 | 三項等價之證據首次執行時中止重跑 |
+| 2026-12-29 | 全域技能 | `role-handler-for-command-windows` | #59 `rm -r "$B/$x"` 這類以變數組成之刪除目標,會被 Claude Code 之權限檢查擋下(變數為空時即為根目錄);宜寫明刪除一律用字面絕對路徑,或 `"${B:?}/${x:?}"` | 清理暫存夾時被擋,未刪任何檔 |

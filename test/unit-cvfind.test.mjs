@@ -22,6 +22,8 @@ let defs = {
     'f': Sequelize.FLOAT,
     'p': Sequelize.DOUBLE,
     'dec': Sequelize.DECIMAL(10, 2),
+    'decBare': Sequelize.DECIMAL,
+    'dec18': Sequelize.DECIMAL(18),
     'b': Sequelize.BOOLEAN,
     'd': Sequelize.DATE,
     'do': Sequelize.DATEONLY,
@@ -321,6 +323,28 @@ describe('cvFind', function() {
         throwsMsg(() => cvFind({ s: 1 }, { ...LT.ctx, pk: 'id' }), 'does not match column type [str]')
         assert.doesNotThrow(() => cvFind({ i: '012' }, { ...LT.ctx, pk: 'id' }))
         throwsMsg(() => cvFind({ dec: '1.254' }, { ...LT.ctx, pk: 'id' }), 'with scale [2]')
+    })
+
+    it('R4 未給精度之DECIMAL: sqlite照存小數而不限制小數位, 條件與主鍵皆然; mssql為(18,0)而小數位須為0; 只給精度者小數位為0', function() {
+        let msg = 'does not match column type [num] with scale [0]'
+        for (let v of ['12.34', 12.34, '0.000001', -5, '7']) {
+            for (let f of [{ decBare: v }, { decBare: { $gt: v } }, { decBare: { $in: [v] } }]) {
+                assert.doesNotThrow(() => cvFind(f, LT.ctx), JSON.stringify(f))
+                assert.doesNotThrow(() => cvFind(f, { ...LT.ctx, pk: 'decBare' }), JSON.stringify(f))
+            }
+        }
+        throwsMsg(() => cvFind({ decBare: '12.34' }, MS.ctx), msg)
+        throwsMsg(() => cvFind({ decBare: '12.34' }, { ...LT.ctx, dialect: undefined }), msg) //未給資料庫種類者同mssql
+        throwsMsg(() => cvFind({ dec18: '12.34' }, LT.ctx), msg)
+        throwsMsg(() => cvFind({ dec18: '12.34' }, MS.ctx), msg)
+
+        //數值之小數位只於主鍵欄檢核(R8), 一般欄者由資料庫比對而不命中(R4)
+        for (let v of ['12.34', 12.34]) {
+            throwsMsg(() => cvFind({ decBare: v }, { ...MS.ctx, pk: 'decBare' }), msg)
+            throwsMsg(() => cvFind({ dec18: v }, { ...LT.ctx, pk: 'dec18' }), msg)
+        }
+        assert.doesNotThrow(() => cvFind({ decBare: '12' }, MS.ctx))
+        throwsMsg(() => cvFind({ decBare: 'abc' }, LT.ctx), 'does not match column type [num]')
     })
 
 })
