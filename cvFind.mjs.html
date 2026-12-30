@@ -29,7 +29,7 @@
 <nav >
     
     
-    <h2><a href="index.html">Home</a></h2><h3>Classes</h3><ul><li><a href="WOrmReladb.html">WOrmReladb</a><ul class='methods'><li data-type='method'><a href="WOrmReladb.html#.createStorage">createStorage</a></li><li data-type='method'><a href="WOrmReladb.html#.del">del</a></li><li data-type='method'><a href="WOrmReladb.html#.delAll">delAll</a></li><li data-type='method'><a href="WOrmReladb.html#.genModelsByDB">genModelsByDB</a></li><li data-type='method'><a href="WOrmReladb.html#.genModelsByTabs">genModelsByTabs</a></li><li data-type='method'><a href="WOrmReladb.html#.genTransaction">genTransaction</a></li><li data-type='method'><a href="WOrmReladb.html#.initSequelize">initSequelize</a></li><li data-type='method'><a href="WOrmReladb.html#.insert">insert</a></li><li data-type='method'><a href="WOrmReladb.html#.insertBulk">insertBulk</a></li><li data-type='method'><a href="WOrmReladb.html#.save">save</a></li><li data-type='method'><a href="WOrmReladb.html#.select">select</a></li><li data-type='method'><a href="WOrmReladb.html#.selectByPk">selectByPk</a></li></ul></li></ul><h3>Global</h3><ul><li><a href="global.html#chkPkWf">chkPkWf</a></li><li><a href="global.html#chkWf">chkWf</a></li><li><a href="global.html#cvFind">cvFind</a></li><li><a href="global.html#genDateChecker">genDateChecker</a></li><li><a href="global.html#genModelsByTabs">genModelsByTabs</a></li><li><a href="global.html#getColKind">getColKind</a></li><li><a href="global.html#getColScale">getColScale</a></li><li><a href="global.html#importModels">importModels</a></li><li><a href="global.html#inDateRange">inDateRange</a></li><li><a href="global.html#isKindOk">isKindOk</a></li><li><a href="global.html#normPk">normPk</a></li><li><a href="global.html#toFloating">toFloating</a></li></ul>
+    <h2><a href="index.html">Home</a></h2><h3>Classes</h3><ul><li><a href="WOrmReladb.html">WOrmReladb</a><ul class='methods'><li data-type='method'><a href="WOrmReladb.html#.createStorage">createStorage</a></li><li data-type='method'><a href="WOrmReladb.html#.del">del</a></li><li data-type='method'><a href="WOrmReladb.html#.delAll">delAll</a></li><li data-type='method'><a href="WOrmReladb.html#.genModelsByDB">genModelsByDB</a></li><li data-type='method'><a href="WOrmReladb.html#.genModelsByTabs">genModelsByTabs</a></li><li data-type='method'><a href="WOrmReladb.html#.genTransaction">genTransaction</a></li><li data-type='method'><a href="WOrmReladb.html#.initSequelize">initSequelize</a></li><li data-type='method'><a href="WOrmReladb.html#.insert">insert</a></li><li data-type='method'><a href="WOrmReladb.html#.insertBulk">insertBulk</a></li><li data-type='method'><a href="WOrmReladb.html#.save">save</a></li><li data-type='method'><a href="WOrmReladb.html#.select">select</a></li><li data-type='method'><a href="WOrmReladb.html#.selectByPk">selectByPk</a></li></ul></li></ul><h3>Global</h3><ul><li><a href="global.html#chkFileName">chkFileName</a></li><li><a href="global.html#chkPkWf">chkPkWf</a></li><li><a href="global.html#chkWf">chkWf</a></li><li><a href="global.html#cvFind">cvFind</a></li><li><a href="global.html#genDateChecker">genDateChecker</a></li><li><a href="global.html#genModelsByTabs">genModelsByTabs</a></li><li><a href="global.html#getColKind">getColKind</a></li><li><a href="global.html#getColScale">getColScale</a></li><li><a href="global.html#importModels">importModels</a></li><li><a href="global.html#inDateRange">inDateRange</a></li><li><a href="global.html#isKindOk">isKindOk</a></li><li><a href="global.html#normPk">normPk</a></li><li><a href="global.html#toFloating">toFloating</a></li></ul>
     
 </nav>
 
@@ -53,24 +53,24 @@ import chkOrmData from 'wsemi/src/chkOrmData.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
 import isstr from 'wsemi/src/isstr.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
-import isobj from 'wsemi/src/isobj.mjs'
 import isday from 'wsemi/src/isday.mjs'
 import istime from 'wsemi/src/istime.mjs'
 import istimems from 'wsemi/src/istimems.mjs'
 import time2msTZ from 'wsemi/src/time2msTZ.mjs'
+import { isRow } from './hasRows.mjs'
 import { ownErr, markOwnErr } from './ownErr.mjs'
 
 
 //查詢條件(find)之轉譯, 供select與delAll共用, 令同一find於兩函數由同一SQL謂詞決定命中
 //
-//分兩階段(規則見CLAUDE_rulebook.md之R11):
+//分兩階段(規則見sgud/rule/rulebook_find.md之R11):
 //  1. 形狀檢核: 第一步經wsemi之cvOrmFind依系列白名單檢核並回傳全新之null原型深複本(檢查之值即使用之值), 之後只走訪複本;
 //     白名單外之運算子、非純量之值、非條件物件之find、異常結構(存取器、Symbol鍵、洞…)一律整批reject, 不靜默忽略、不改變語意、不擴大刪除範圍
 //  2. 翻譯: 本模組負責後端專屬之檢核與轉譯——欄名嚴格鍵、依欄位型別檢核純量、主鍵正規化(R8)、DATE範圍與ctx.dateNoTz、
 //     空集合之欄位引用($in:[]), 見R3–R5、R8
 //歷史: 原select內之cvObj以lodash之each迭代並以Op[k]直譯$鍵, 不支援之運算子成為鍵'undefined'、具數值length之物件被當成陣列樣迭代而丟棄全部條件,
 //不得供破壞性之delAll使用, 1.1.7起改自寫白名單; 第33項批1起形狀層改由cvOrmFind單一擁有, 本模組刪除Symbol/Op全集、$not $nor $regex $options $exists、
-//RegExp值、陣列值即$in、非物件視為{}等形狀層(破壞性變更見CLAUDE_rulebook.md與README)
+//RegExp值、陣列值即$in、非物件視為{}等形狀層(破壞性變更見sgud/rule/rulebook_breaking_20261031.md與README)
 //主鍵值之正規化(normPk)亦屬本模組, 供主鍵函數與主鍵欄條件共用, 規則見R8
 //寫入側之字串良構檢核(chkPkWf、chkWf, 規則見R13)亦屬本模組: 字串之判定單一出處為wsemi之chkOrmStr、chkOrmData, 本模組只負責接線與訊息組裝
 //寫入側之主鍵[給了而非字串或有限數字]之拒絕(chkWf之strictPk, 規則見R22)亦屬本模組; 讀取即拋錯之主鍵值一併歸入, 見R23
@@ -180,36 +180,33 @@ let optTzLater = { disambiguation: 'later' }
 
 
 /**
- * 依主機時區解析無時區之ISO 8601日期時間字串為Date, 不合法(格式不符、曆法上不存在、年0000–0099、主機時區下不存在、主機時區取不到、換算UTC後年份不在1–9999)者回傳null(R4)
+ * 依主機時區解析無時區之ISO 8601日期時間字串為Date, 不合法(格式不符、曆法上不存在、年0000–0099、主機時區取不到、換算UTC後年份不在1–9999)者之t為null(R4); 主機時區下不存在與出現兩次者另附原因(R28)
  * 註: 不用Date.parse, 因帶空白分隔等寫法屬實作定義; 本函數只以reIsoNoTz取欄位, 組成wsemi之time2msTZ所收之'YYYY-MM-DDTHH:mm:ss.SSS'(秒省略者補00, 小數秒取前三位截斷至毫秒並補零),
  * 曆法判定(如2026-02-30、24:00:00、60秒皆為null)與主機時區之換算皆由time2msTZ(以Intl取時區偏移, 不經本機Date, 年份不對映為19xx; 第866項)
- * 註: 主機時區下之空窗與重疊依R4: 空窗(不存在, 如夏令起始跳過之時刻、整日跳過之日)拒收, 重疊(出現兩次, 如夏令結束回撥之時刻)取較早者;
- * time2msTZ之'reject'對兩者皆回null, 故先以'reject'取唯一者, 為null者再比'earlier'、'compatible'與'later': 重疊時'earlier'與'compatible'皆取較早者而相同、'later'取較晚者而不同,
- * 空窗時'earlier'與'compatible'分以空窗後、空窗前之偏移解讀而不同, 故「earlier === compatible 且 !== later」即重疊而取較早者, 其餘(含無效)拒收
+ * 註: 主機時區下之空窗(不存在, 如夏令起始跳過之時刻、整日跳過之日)與重疊(出現兩次, 如夏令結束回撥之時刻)皆拒收: 兩者皆無從得知所指之瞬間, 不代為選擇其一;
+ * time2msTZ之'reject'對兩者皆回null, 故為null者再比'earlier'、'compatible'與'later'以分辨原因: 重疊時'earlier'與'compatible'皆取較早者而相同、'later'取較晚者而不同,
+ * 空窗時'earlier'與'compatible'分以空窗後、空窗前之偏移解讀而不同
  * 註: time2msTZ只取牆鐘前後各1日之偏移為候選(同Temporal), 前提為該範圍內至多一次偏移轉換; 48小時內轉換兩次而回原偏移之時區(現行tzdata於1840–2100年無此例, 外審neon實測),
- * 其間之牆鐘時刻無候選而'earlier'、'compatible'、'later'三者相同, 須以'later'之比較拒收(fail-closed), 不得當成重疊而回傳錯誤之瞬間(第866項外審neon F1); 該情形下之重疊亦可能被當成唯一而取較晚者(time2msTZ之限制, 已知)
+ * 其間之牆鐘時刻無候選而'earlier'、'compatible'、'later'三者相同, 無從分辨原因而不附(同不合法者拒收); 該情形下之重疊亦可能被當成唯一而取較晚者(time2msTZ之限制, 已知)
  * 註: 年0000–0099拒收(R4④, 維持既有規則); 年份判定以所寫之牆上年, 換算後之UTC年另以inDateRange限1–9999
  *
  * @ignore
  * @param {String} s 輸入字串
  * @param {String|null} zone 輸入主機時區名(hostTimeZone之回傳), null為取不到
- * @returns {Date|null} 回傳Date, 不合法者回傳null
+ * @returns {Object} 回傳{t,why}, t為Date或null, why為主機時區下不存在或出現兩次之原因(固定詞彙), 其餘為null
  */
 function parseNoTzLocal(s, zone) {
     let m = s.match(reIsoNoTz)
     if (m === null || zone === null || Number(m[1]) &lt; 100) {
-        return null
+        return { t: null, why: null }
     }
     let w = `${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6] === undefined ? '00' : m[6]}.${m[7] === undefined ? '000' : `${m[7]}00`.slice(0, 3)}`
     let ms = time2msTZ(w, zone, optTzReject)
     if (ms === null) {
-        let e = time2msTZ(w, zone, optTzEarlier)
-        ms = e !== null &amp;&amp; e === time2msTZ(w, zone, optTzCompatible) &amp;&amp; e !== time2msTZ(w, zone, optTzLater) ? e : null
+        let [e, c, l] = [optTzEarlier, optTzCompatible, optTzLater].map((o) => time2msTZ(w, zone, o)) //曆法上不存在者三者皆為null
+        return { t: null, why: e !== c ? 'date-time does not exist in the host time zone' : c !== l ? 'date-time occurs twice in the host time zone' : null }
     }
-    if (ms === null || !inDateRange(ms)) {
-        return null //含牆上時間合法而換算UTC後年份超出1–9999者(如負偏移時區之9999-12-31晚間)
-    }
-    return new Date(ms)
+    return { t: inDateRange(ms) ? new Date(ms) : null, why: null } //牆上時間合法而換算UTC後年份超出1–9999者(如負偏移時區之9999-12-31晚間)為null
 }
 
 
@@ -276,7 +273,7 @@ function floatOf(v) {
  * 將DATE欄條件值換算為浮動時間(牆上時間分量作為UTC瞬間), 不合法者回傳null; 供ctx.dateNoTz為'floating'時條件側使用, 亦供呼叫端將後端回傳之牆上時間建為記憶體表之DATE值
  * 註: 無時區字串(文法同'local': YYYY-MM-DD[T或單一空白]HH:mm[:ss[.小數]], 純日期不收)直接取其分量, 不經主機時區;
  * Date、epoch與帶時區之ISO字串先得瞬間, 再取其於主機時區之本地分量(Jet等後端將本地分量視為牆上時間), 故new Date(2026,0,1)(本地午夜)恆為2026-01-01T00:00:00Z之浮動值而與主機時區無關
- * 註: 契約(CLAUDE_rulebook.md之R14): ①編碼後之浮動Date/epoch不可再當'floating'條件輸入(Date一律被當作瞬間取本地分量, 再次輸入即二次位移);
+ * 註: 契約(sgud/rule/rulebook_date.md之R14): ①編碼後之浮動Date/epoch不可再當'floating'條件輸入(Date一律被當作瞬間取本地分量, 再次輸入即二次位移);
  * ②回傳null者呼叫端須整批拒收, 不得以原值或NULL代入(NULL使該列於範圍條件不命中、IS NULL命中, 與要修之誤刪同型);
  * ③條件側走'floating'與數據側經本函數須同進同退, 混用之後果為靜默誤命中(資料遺失類)
  * 註: 不拋錯(不合法者一律回傳null); 小數秒取前三位(截斷至毫秒); 牆上年須在1–9999
@@ -509,7 +506,7 @@ function isVirtualAttr(at) {
 /**
  * 將條件之欄名解析為model之屬性名(嚴格鍵): 僅收屬性名完全相符、或資料庫欄名(attr.field)完全相符且唯一者, 其餘一律拒收, 不模擬資料庫之識別字解析
  * 註: 欄名經三方各自解析: cvFind(判型別、主鍵、DATE值)、sequelize(屬性名映射欄名、以映射後之名稱反查屬性型別、引用層改寫字元)、資料庫(依定序折疊);
- * 完全相符之名稱無論資料庫如何折疊皆解析為自己, 故只收完全相符者(另核對sequelize之反查與改寫, 見chkColName與下文), 使三方之解析必然一致, 見CLAUDE_rulebook.md之R4欄名解析
+ * 完全相符之名稱無論資料庫如何折疊皆解析為自己, 故只收完全相符者(另核對sequelize之反查與改寫, 見chkColName與下文), 使三方之解析必然一致, 見sgud/rule/rulebook_find_value.md之R4欄名解析
  * 註: 以model之attrs為準, attrs缺少之欄與VIRTUAL屬性皆拒收; attrs未給者回傳null(不解析, 欄位型別為any, 交資料庫處置)
  *
  * @ignore
@@ -733,7 +730,7 @@ function genDateChecker(attrs) {
 
 
 /**
- * 取DECIMAL欄之scale, 非DECIMAL者為null; 未指定精度者依資料庫種類: sqlite照存小數而不限制, 為null, 其餘為0(mssql之DECIMAL預設為(18,0))
+ * 取DECIMAL欄之scale, 非DECIMAL者為null; 未指定精度者依資料庫種類: sqlite與postgres照存小數而不限制, 為null, 其餘為0(mssql之DECIMAL預設為(18,0), mysql與mariadb為(10,0))
  *
  * @param {Object} attrs 輸入model之rawAttributes
  * @param {String} field 輸入欄位名
@@ -751,7 +748,7 @@ function getColScale(attrs, field, dialect = '') {
     if (typeof t._scale === 'number') {
         return t._scale
     }
-    return dialect === 'sqlite' &amp;&amp; t._precision === undefined ? null : 0
+    return ['sqlite', 'postgres'].includes(dialect) &amp;&amp; t._precision === undefined ? null : 0
 }
 
 
@@ -823,7 +820,7 @@ function isKindOk(v, kind, scale = null) {
 
 
 /**
- * 依主鍵欄型別分類正規化主鍵值, 與w-orm-mdb之normPk同一規則(見rulebook.md之R8)
+ * 依主鍵欄型別分類正規化主鍵值, 與w-orm-mdb之normPk同一規則(見rulebook_pk.md之R8)
  *
  * 註: 只收原始值(第557項全族對齊輪, 共同規則一第6點): new String、new Number為物件而非字串或數值, 不拆包裝, 一律為無效(wsemi判斷函數只收原始值, 同一原則);
  * 故本函數不讀物件之任何成員、標籤與valueOf, 物件值亦不會拋錯
@@ -961,7 +958,7 @@ function isOwnPk(v, pk) {
  *
  * 註: wsemi之chkOrmData走訪列之自有與繼承(Object.prototype以外原型)之可列舉屬性, 自有同名(含不可列舉)者遮蔽繼承者;
  * 檢視以Object.create(v, { [pk]: 不可列舉之undefined })建立, 其自有之不可列舉主鍵欄遮蔽原型鏈上之繼承值, 其餘屬性仍經原型鏈(即v本身)照常走訪, 不複製、不改動v
- * 註: 只對一般物件與類別實例(標籤為[object Object]之非陣列物件)建立檢視; Map、Set、Error、陣列等依內部槽判型之物件, 於Object.create後會失去內部槽而縮小走訪範圍, 一律回傳原物件(維持原走訪, 見R25已知限制)
+ * 註: 只對一列(isRow: 一般物件、類別實例與無原型物件)建立檢視; Map、Set、Error、陣列等依內部槽判型之物件, 於Object.create後會失去內部槽而縮小走訪範圍, 一律回傳原物件(維持原走訪, 見R25已知限制)
  *
  * @ignore
  * @param {*} v 輸入列(已cloneDeep之複本)
@@ -970,7 +967,7 @@ function isOwnPk(v, pk) {
  */
 function shadowPk(v, pk) {
     try {
-        if (!isobj(v)) {
+        if (!isRow(v)) {
             return v
         }
         return Object.create(v, { [pk]: { value: undefined, enumerable: false } })
@@ -997,6 +994,7 @@ function shadowPk(v, pk) {
  * 訊息為固定詞彙invalid id: not a string or finite number at [data[&lt;索引>].&lt;主鍵欄>], 不回顯值; 令autoGenPk為true時此類主鍵不被當成[未帶]而以自動產生之主鍵取代;
  * 讀取主鍵(原型存取器)而拋錯之值亦屬此類, 訊息同上, 不含原例外文字(R23, 共同規則四.2; 先讀取、拋錯後才歸類, 有效輸入不多讀)。
  * strictPk為false(預設)時行為與第557項以前相同(del不使用, 其無效主鍵另於逐筆迴圈處置; 讀取拋錯維持原錯誤)
+ * 註: 不是一列之元素(isRow為false, 如函數、Error、陣列)沒有主鍵, 不讀其成員(R44): 其存取器拋錯者不得令整批失敗
  *
  * @param {Array} data 輸入數據陣列(已cloneDeep)
  * @param {String} pk 輸入主鍵欄位名
@@ -1018,7 +1016,7 @@ function chkWf(data, pk, withData, strictPk = false) {
         let unreadable = false
         let inherited = false
         try {
-            pv = get(v, pk)
+            pv = isRow(v) ? get(v, pk) : undefined
 
             //主鍵只認自有可列舉之資料屬性(第569項, R25): 先以既有路徑取值, 值為未帶(undefined、null、空字串)者短路不查描述子; 值為[給了]而非自有可列舉者(繼承、自有不可列舉)視為未帶,
             //不檢字串良構亦不歸入[給了而非字串或有限數字](與鍵不存在同處置, 由其後之procPk補值或拒絕、del之逐筆迴圈判為未帶)
@@ -1103,8 +1101,11 @@ function chkScalar(v, path, kind = 'any', scale = null, pk = false, dateNoTz = u
         return t
     }
     if (kind === 'date' &amp;&amp; dateNoTz === 'local' &amp;&amp; typeof v === 'string') {
-        //呼叫端明示之無時區日期時間字串: 依主機時區解析並以Date送出, 與直接給Date同義; 不符者續由isKindOk判定(帶時區者照舊)
-        let t = parseNoTzLocal(v, zone)
+        //呼叫端明示之無時區日期時間字串: 依主機時區解析並以Date送出, 與直接給Date同義; 不存在或出現兩次者拒收(R28), 其餘不符者續由isKindOk判定(帶時區者照舊)
+        let { t, why } = parseNoTzLocal(v, zone)
+        if (why !== null) {
+            err(why, path)
+        }
         if (t !== null) {
             return t
         }
@@ -1302,10 +1303,10 @@ function chkFindShape(find) {
  * @param {*} find 輸入查詢條件
  * @param {Object} ctx 輸入轉換所需之依賴物件
  * @param {Function} [ctx.escape] 已不使用(原供$regex之LIKE字面常值; 第33項批1移除$regex), 保留接受以相容既有呼叫端
- * @param {Object} [ctx.attrs] 輸入執行where之model之rawAttributes, 供欄名解析(嚴格鍵: 鍵須與屬性名或資料庫欄名完全相符, 其餘拒收)、依欄位型別檢核純量與取得實際欄名; 未給時不解析鍵、不檢型別而交資料庫(見CLAUDE_rulebook.md之R4)
+ * @param {Object} [ctx.attrs] 輸入執行where之model之rawAttributes, 供欄名解析(嚴格鍵: 鍵須與屬性名或資料庫欄名完全相符, 其餘拒收)、依欄位型別檢核純量與取得實際欄名; 未給時不解析鍵、不檢型別而交資料庫(見sgud/rule/rulebook_find_value.md之R4)
  * @param {String} [ctx.dialect] 輸入資料庫種類字串, 供取未指定精度之DECIMAL欄之小數位限制(見getColScale), 未給者同mssql
  * @param {String} [ctx.pk] 輸入主鍵欄位名, 該欄之純量條件值依normPk正規化(如字串類主鍵欄之123即'123'), 未給時不正規化
- * @param {String} [ctx.dateNoTz] 輸入無時區日期時間字串之處置, 僅接受undefined(預設, 無時區者拒收)、'local'(依主機時區解析, 與以本地時間分量建構之Date同義; 主機時區名取自Intl.DateTimeFormat().resolvedOptions().timeZone, 取不到或不為Intl所收(如'Etc/Unknown')者拒收; 主機時區下不存在之時刻拒收、出現兩次者取較早者)或'floating'(浮動時間: 牆上時間分量作為UTC瞬間, 見toFloating), 其餘值拋錯; 僅作用於DATE欄, 供Jet等無時區後端之呼叫端明示啟用; 'local'於負偏移時區與夏令時區有已知缺陷(見README), 此類後端請用'floating', 且數據側須同樣經toFloating
+ * @param {String} [ctx.dateNoTz] 輸入無時區日期時間字串之處置, 僅接受undefined(預設, 無時區者拒收)、'local'(依主機時區解析, 與以本地時間分量建構之Date同義; 主機時區名取自Intl.DateTimeFormat().resolvedOptions().timeZone, 取不到或不為Intl所收(如'Etc/Unknown')者拒收; 主機時區下不存在或出現兩次之時刻拒收)或'floating'(浮動時間: 牆上時間分量作為UTC瞬間, 見toFloating), 其餘值拋錯; 僅作用於DATE欄, 供Jet等無時區後端之呼叫端明示啟用; 'local'於負偏移時區與夏令時區有已知缺陷(見README), 此類後端請用'floating', 且數據側須同樣經toFloating
  * @returns {Object} 回傳sequelize之where物件, 條件不合法時拋出錯誤
  */
 function cvFind(find, ctx) {
@@ -1353,7 +1354,7 @@ export default cvFind
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Tue Dec 29 2026 11:57:17 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Thu Dec 31 2026 07:39:07 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>
