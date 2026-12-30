@@ -30,6 +30,10 @@ const HOOKS = ['beforeValidate', 'afterValidate', 'beforeCreate', 'beforeBulkCre
 let isBytes = (v) => ArrayBuffer.isView(v) || types.isAnyArrayBuffer(v)
 
 
+//isBlobAt, 是否為存入type型別之欄時不可存入之Blob; JSON欄自帶toJSON者存其內容, 不在此列
+let isBlobAt = (v, type) => v instanceof Blob && !(['JSON', 'JSONB'].includes(get(type, 'key')) && isfun(v.toJSON))
+
+
 //isRaw, 是否為Buffer以外之位元組值
 let isRaw = (v) => isBytes(v) && !Buffer.isBuffer(v)
 
@@ -59,18 +63,32 @@ let isBinCol = (type) => (typeof type === 'string' ? /blob|binary|image/i.test(t
 let isNoBytesCol = (type) => !isBinCol(type) && (typeof type === 'string' ? RE_NOBYTES.test(type) : TPS_NOBYTES.includes(get(type, 'key')))
 
 
+//isStrBinCol, 是否為STRING.BINARY、CHAR.BINARY欄: sequelize於單列新增與更新之驗證, 對此二者拒絕字串與Buffer以外之值, 先於產生寫入語句
+let isStrBinCol = (type) => ['STRING', 'CHAR'].includes(get(type, 'key')) && isBinCol(type)
+
+
+//isRawAt, 是否為存入type型別之欄時須換為Buffer之值; STRING.BINARY欄之數字陣列亦是, 其餘欄之陣列由sequelize或驅動處置; 每欄之值皆須判定, 故先看值才看型別
+let isRawAt = (v, type) => (isRaw(v) || (Array.isArray(v) && get(type, 'key') === 'STRING')) && isBinCol(type)
+
+
+//toStored, 取存入type型別之欄之值: 二進位欄之位元組值換為Buffer, 其餘原樣
+let toStored = (v, type) => (isRawAt(v, type) ? toBuffer(v) : v)
+
+
 /**
- * 將一列資料之二進位欄之位元組值換為Buffer，並找出會存入Blob之欄，與由所給之值即可確定不可存入位元組值之欄
+ * 將一列資料之二進位欄之位元組值換為Buffer，並找出由所給之值即可確定不可存入Blob或位元組值之欄
  *
- * 註: 文字、數值、日期、布林欄之位元組值以實際存入之值判定，由產生寫入語句時為之(見fixWriteSql.mjs)；此處只判所給之值即可確定者，不為判定而建立實例(否則setter多執行一次)：
+ * 註: 實際存入之值(經setter、hook、預設值所設者)由產生寫入語句時判定與轉換(見fixWriteSql.mjs)；此處只處置所給之值即可確定者，不為判定而建立實例(否則setter多執行一次)
+ * 註: 無setter之欄，其Blob於此判定：DATE、DATEONLY欄於建立實例時即換為無效日期，並由moment輸出棄用警告至console
+ * 註: 位元組值於此判定者：
  * 1. DATE、DATEONLY欄：所給之值於hook與setter之前即換算為日期(Uint8Array [1,2,3]成為2003年1月2日)，其後已看不出原為位元組值
  * 2. 無setter之BOOLEAN欄，isBit以外者：建立實例時單一位元組02即換為數字2，其後亦看不出
  * 3. model沒有setter，亦沒有可改寫存入值之hook(HOOKS)者：所給之值即存入之值；於此先判，令不包交易之寫入亦不寫入任何一筆，save不讀取資料庫
- * 註: STRING.BINARY欄之數字陣列亦換為Buffer：sequelize於單列新增之驗證即以其不是字串而拒絕，於多列新增不驗證；BLOB欄之陣列由sequelize自行轉換，不在此處置
- * 註: 只有含須轉換之值或Blob之列才以model建立實例，取得經setter存入之值：欄之setter與model之setterMethods可將所給之值轉為他值或設他欄；
- * setter已轉為他值者不更動所給之值，原樣設入二進位欄者才換為Buffer
+ * 註: 二進位欄無setter者於此換為Buffer；有setter者不更動，令其收到所給之值，其所設入者於產生寫入語句時才換
+ * 註: STRING.BINARY、CHAR.BINARY欄除外：sequelize之驗證先於產生寫入語句，故model有此種欄與setter，而所給之列有須轉換之值者，以model建立實例取得經setter存入之值，
+ * 原樣設入此種欄者於此換為Buffer(setter因此再以Buffer執行一次)，setter已轉為他值者不更動
  * 註: 不改寫傳入之列，有異動者回傳新物件(列亦為事件所用之數據)；其他欄(JSON欄等)之位元組值不更動
- * 註: VIRTUAL欄與非model之鍵不存入；JSON欄之Blob自帶toJSON者存其內容，不視為Blob
+ * 註: VIRTUAL欄與非model之鍵不存入
  *
  * @ignore
  * @param {Object} md 輸入資料表model物件
@@ -80,31 +98,34 @@ let isNoBytesCol = (type) => !isBinCol(type) && (typeof type === 'string' ? RE_N
 function cvBytes(md, v) {
 
     let attrs = get(md, 'rawAttributes', {})
+    let typeOf = (k) => get(attrs, [k, 'type'])
 
-    //isRawAt, 是否為設入k欄時須換為Buffer之值
-    let isRawAt = (x, k) => isRaw(x) || (Array.isArray(x) && get(attrs, [k, 'type', 'key']) === 'STRING' && isBinCol(attrs[k].type))
-
-    //ks, 值為位元組值、須換為Buffer之值或Blob之鍵
-    let ks = Object.keys(v).filter((k) => isBytes(v[k]) || isRawAt(v[k], k) || v[k] instanceof Blob)
+    //ks, 須判定之鍵: 值為Blob、位元組值, 或須換為Buffer之陣列; 二進位欄之Buffer原樣存入而除外, 其餘之值不查欄位型別
+    let isTodo = (x, k) => {
+        if (isBytes(x)) {
+            return !Buffer.isBuffer(x) || !isBinCol(typeOf(k))
+        }
+        return x instanceof Blob || (Array.isArray(x) && isRawAt(x, typeOf(k)))
+    }
+    let ks = Object.keys(v).filter((k) => isTodo(v[k], k))
     if (ks.length === 0) {
         return { v, col: null }
     }
 
     let stms = get(md, 'options.setterMethods', {})
-    let tpOf = (k) => get(attrs, [k, 'type', 'key'])
+    let tpOf = (k) => get(typeOf(k), 'key')
     let hasSetter = (k) => isfun(get(attrs, [k, 'set'])) || isfun(get(stms, [k]))
-    let isBin = (k) => isBinCol(get(attrs, [k, 'type']))
     let cols = Object.keys(attrs).filter((k) => tpOf(k) !== 'VIRTUAL')
-    let isBlobAt = (x, k) => x instanceof Blob && !(['JSON', 'JSONB'].includes(tpOf(k)) && isfun(x.toJSON))
 
-    //無setter之欄所給之Blob, 於建立實例前判定: DATE、DATEONLY欄於建立實例時會換為無效日期, 並由moment輸出棄用警告至console
-    let col = cols.find((k) => ks.includes(k) && !hasSetter(k) && isBlobAt(v[k], k))
+    //無setter之欄所給之Blob
+    let col = cols.find((k) => ks.includes(k) && !hasSetter(k) && isBlobAt(v[k], typeOf(k)))
     if (col !== undefined) {
         return { v, col, what: 'a Blob' }
     }
 
     //isAsGiven, 是否各欄皆存入所給之值
-    let isAsGiven = ![...Object.keys(attrs), ...Object.keys(stms)].some(hasSetter) && !HOOKS.some((h) => md.hasHook(h) || md.sequelize.hasHook(h))
+    let bSetter = [...Object.keys(attrs), ...Object.keys(stms)].some(hasSetter)
+    let isAsGiven = !bSetter && !HOOKS.some((h) => md.hasHook(h) || md.sequelize.hasHook(h))
 
     //所給之位元組值即可確定不可存入者
     let isBad = (k) => {
@@ -122,35 +143,24 @@ function cvBytes(md, v) {
         return { v, col, what: 'bytes' }
     }
 
-    //check, 只有Buffer者不須轉換
-    if (ks.every((k) => Buffer.isBuffer(v[k]))) {
-        return { v, col: null }
+    //raws, 經setter原樣設入STRING.BINARY、CHAR.BINARY欄而須換為Buffer之值
+    let raws = []
+    let strBins = cols.filter((k) => isStrBinCol(typeOf(k)))
+    if (bSetter && strBins.length > 0 && ks.some((k) => isRaw(v[k]) || Array.isArray(v[k]))) {
+        try {
+            let ds = md.build(Object.fromEntries(Object.entries(v).filter(([, x]) => x !== undefined))).dataValues //值為undefined之欄視為未給而不傳入(R38)
+            raws = strBins.map((k) => ds[k]).filter((x, i) => isRawAt(x, typeOf(strBins[i])))
+        }
+        catch (err) {} //setter拋錯者於寫入時亦同樣拋錯, 交由寫入回報
     }
 
-    //ins, 值為undefined之欄視為未給而不傳入(R38); 建立實例拋錯(setter拋錯)者於寫入時亦同樣拋錯, 交由寫入回報
-    let ins = null
-    try {
-        ins = md.build(Object.fromEntries(Object.entries(v).filter(([, x]) => x !== undefined)))
-    }
-    catch (err) {
-        return { v, col: null }
-    }
-    let ds = ins.dataValues
-
-    //col, 經setter存入Blob之欄; 只看本次所設之欄, 不含未給而取model預設值者
-    col = cols.find((k) => (ks.includes(k) || ins.changed(k)) && isBlobAt(ds[k], k))
-    if (col !== undefined) {
-        return { v, col, what: 'a Blob' }
-    }
-
-    //raws, 原樣設入二進位欄而須換為Buffer之值; 所給之鍵為其他欄者不更動, 該欄自身亦存入該值
-    let raws = cols.filter((k) => isBin(k) && isRawAt(ds[k], k)).map((k) => ds[k])
-    let isTo = (k) => (!cols.includes(k) || isBin(k)) && raws.includes(v[k])
-    if (!ks.some(isTo)) {
+    //tos, 須於此換為Buffer之鍵: 無setter之二進位欄, 與所給之值經setter原樣設入上述欄者; 所給之鍵為其他欄者不更動, 該欄自身亦存入該值
+    let tos = ks.filter((k) => (!hasSetter(k) && isRawAt(v[k], typeOf(k))) || ((!cols.includes(k) || strBins.includes(k)) && raws.includes(v[k])))
+    if (tos.length === 0) {
         return { v, col: null }
     }
     let props = Object.getOwnPropertyDescriptors(v) //含遮蔽繼承之存取器用之不可列舉屬性(見copyRows.mjs)
-    for (let k of ks.filter(isTo)) {
+    for (let k of tos) {
         props[k] = { value: toBuffer(v[k]), enumerable: true, writable: true, configurable: true }
     }
     return { v: Object.create(Object.getPrototypeOf(v), props), col: null }
@@ -158,4 +168,4 @@ function cvBytes(md, v) {
 
 
 export default cvBytes
-export { isBytes, isBinCol, isNoBytesCol, toBuffer }
+export { isBytes, isBinCol, isNoBytesCol, isBlobAt, toBuffer, toStored }

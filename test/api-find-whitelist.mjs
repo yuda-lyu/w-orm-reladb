@@ -5,7 +5,7 @@ import cvOrmFind from 'wsemi/src/cvOrmFind.mjs'
 import cvCases from 'wsemi/src/_cvOrmFindCases.mjs'
 
 
-//本檔為mssql與sqlite共用之條件(find)白名單測試套組(CLAUDE_rulebook.md之R11), 由api-sqlite.test.mjs與api-mssql.test.mjs引入
+//本檔為mssql與sqlite共用之條件(find)白名單測試套組(sgud/rule/rulebook_find.md之R11), 由api-sqlite.test.mjs與api-mssql.test.mjs引入
 //案例表為wsemi之契約案例表(src/_cvOrmFindCases.mjs, 純資料), 逐案對公開select/delAll執行, 使共用函數cvOrmFind被正確接線而非被後端略過;
 //預期值取自案例表之ids.sql(SQL三值族: $ne/$nin不含NULL), 非現況指紋
 //mssql之E25({name:'peter'})依預設定序不分大小寫, 命中a1與a2(sqlite為二進位比對, 只命中a2), 屬定序差異(設計, 已文件化於R11)

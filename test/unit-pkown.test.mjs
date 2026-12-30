@@ -219,21 +219,21 @@ describe('chkWf(R25): 繼承或自有不可列舉之主鍵視為未帶, 與鍵�
 
         for (let [vn, target] of [['鍵不存在', { name: 'n' }], ['undefined', { id: undefined }], ['null', { id: null }], ['空字串', { id: '' }]]) {
             for (let strictPk of [true, false]) {
-                it(`strictPk=${strictPk} 值為${vn}(未帶): 值讀一次, 不查描述子(0次)`, function() {
-                    //S2: 先以既有路徑取值, 值為未帶即短路
+                it(`strictPk=${strictPk} 值為${vn}(未帶): 值讀一次, 除判定是否為一列者外不查描述子`, function() {
+                    //S2: 先以既有路徑取值, 值為未帶即短路; isRow列舉自有可列舉之鍵, 有該鍵者查一次
                     let { p, c } = mkProbe(target)
                     assert.deepStrictEqual(chkWf([p], 'id', false, strictPk), [null])
-                    assert.deepStrictEqual(c, { desc: 0, get: 1 })
+                    assert.deepStrictEqual(c, { desc: 'id' in target ? 1 : 0, get: 1 })
                 })
             }
         }
 
         for (let [vn, target] of [['有效字串', { id: 'a9' }], ['有效數字', { id: 5 }], ['NUL字串', { id: 'a\u0000b' }]]) {
-            it(`值為${vn}(給了): 值讀一次, 查描述子一次`, function() {
+            it(`值為${vn}(給了): 值讀一次, 除判定是否為一列者外查描述子一次`, function() {
                 //S2: 只有值為給了才查描述子
                 let { p, c } = mkProbe(target)
                 chkWf([p], 'id', false, true)
-                assert.deepStrictEqual(c, { desc: 1, get: 1 })
+                assert.deepStrictEqual(c, { desc: 2, get: 1 })
             })
         }
 

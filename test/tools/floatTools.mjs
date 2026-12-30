@@ -1,4 +1,4 @@
-//floatTools, 浮動時間(ctx.dateNoTz:'floating'、toFloating; CLAUDE_rulebook.md之R14)測試共用之預言機與輔助, 由unit-float.test.mjs與api-float.mjs引入
+//floatTools, 浮動時間(ctx.dateNoTz:'floating'、toFloating; sgud/rule/rulebook_date.md之R14)測試共用之預言機與輔助, 由unit-float.test.mjs與api-float.mjs引入
 //預言機一律獨立於被測碼與process.env.TZ之本地getter: 以Intl.DateTimeFormat(timeZone: 名稱, ICU)取瞬間於目標時區之牆上分量; 字串形式之牆上分量即UTC分量
 import assert from 'assert'
 

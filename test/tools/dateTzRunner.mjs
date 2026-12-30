@@ -6,7 +6,9 @@
 //    'floatingEpoch'  toFloating(new Date(v))(v為毫秒), 回傳ISO字串或null
 //    'floatingWall'   以本地分量[y,mo,d,h,mi,s,ms]建構Date(setFullYear, 年0-99不對映)後toFloating, 回傳ISO字串或null
 //    'local'          cvFind之DATE欄條件, ctx.dateNoTz為'local'; 回傳送出之UTC時間文字或'ERR'
-//    'date'           cvFind之DATE欄條件(未給dateNoTz); 回傳同上
+//    'localWhy'       同'local', 惟拒收者回傳其錯誤訊息
+//    'floatCond'      cvFind之DATE欄條件, ctx.dateNoTz為'floating'; 回傳同'local'
+//    'date'           cvFind之DATE欄條件(未給dateNoTz); 回傳同'local'
 //    'dateonly'       cvFind之DATEONLY欄條件; 回傳送出之日期文字或'ERR'
 //    'dateonlyAccept' cvFind之DATEONLY欄條件是否受理, 回傳'OK'或'ERR'(不經sequelize之SQL產生; 其DATEONLY以主機本地時間格式化, 整日跳過之日會位移)
 //    'writeD'、'writeO' 寫入側genDateChecker對DATE、DATEONLY欄之值, 回傳'ok'或'rej'
@@ -25,15 +27,15 @@ let md = sq.define('tdc', {
 let qg = sq.getQueryInterface().queryGenerator
 
 
-//sentValue, 取cvFind轉譯後送出SQL內之值文字; cvFind拒收者回傳'ERR'(僅限find拒收訊息, 其他錯誤原樣拋出)
-function sentValue(find, ex = {}) {
+//sentValue, 取cvFind轉譯後送出SQL內之值文字; cvFind拒收者回傳'ERR', isWhy為true者回傳其訊息(僅限find拒收訊息, 其他錯誤原樣拋出)
+function sentValue(find, ex = {}, isWhy = false) {
     let where = null
     try {
         where = cvFind(find, { attrs: md.rawAttributes, pk: 'id', ...ex })
     }
     catch (err) {
         if (String(err.message).indexOf('invalid find:') === 0) {
-            return 'ERR'
+            return isWhy ? err.message : 'ERR'
         }
         throw err
     }
@@ -67,6 +69,12 @@ let run = ([kind, v]) => {
     }
     if (kind === 'local') {
         return sentValue({ d: v }, { dateNoTz: 'local' })
+    }
+    if (kind === 'localWhy') {
+        return sentValue({ d: v }, { dateNoTz: 'local' }, true)
+    }
+    if (kind === 'floatCond') {
+        return sentValue({ d: v }, { dateNoTz: 'floating' })
     }
     if (kind === 'date') {
         return sentValue({ d: v })

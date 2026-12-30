@@ -130,6 +130,7 @@ function readJsonModel(fn, sequelize, pk) {
  * @param {Boolean} [opt.sync=false] 輸入是否將models資料同步至資料庫
  * @param {String} [opt.pk='id'] 輸入主鍵欄名字串，僅於model完全沒有主鍵設定而有該欄時補為主鍵
  * @param {Function} [opt.onLoadErr] 輸入model檔存在而載入失敗(語法錯誤、定義函數拋錯、不合法之JSON等)時所呼叫之函數，於reject之前呼叫，供呼叫端與檔案不存在、同步失敗者區別
+ * @param {Function} [opt.onSyncErr] 輸入model已載入而同步至資料庫失敗(無法連線、資料庫拒絕建表等)時所呼叫之函數，於reject之前呼叫
  * @returns {Promise} 回傳Promise，resolve回傳models物件，reject回傳錯誤訊息
  */
 async function importModels(fdModels, sequelize, name, opt = {}) {
@@ -196,6 +197,10 @@ async function importModels(fdModels, sequelize, name, opt = {}) {
         }
     }
     catch (err) {
+        let onSyncErr = get(opt, 'onSyncErr')
+        if (isfun(onSyncErr)) {
+            onSyncErr()
+        }
         pm.reject(err)
         return pm
     }

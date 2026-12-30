@@ -11,7 +11,7 @@
   2. **監聽函數出錯**(同步拋錯、回傳之原生 Promise 被拒絕)各輸出一次診斷 `change handler threw`、`error handler threw`(摘要為 `mode` 與 `errType`,去向見 R17),不成為未處理之拒絕,不另發事件。
   3. **操作之結果與資料庫內容不受影響**,含交易內與逐筆發送者。沒有監聽函數者不複製亦不輸出。
   4. **不等待**:發送後即續行,故監聽函數內呼叫本套件之函數而不等待其結果者可正常完成。
-  5. **引數**:`change` 為 `(mode, data, res)`,`res` 為複本(R35);`error` 為 `(mode, data, err)`。逐筆發出者(`save`、`del`)之列為複本(`evRow`),巢狀過深而無法再複製者交出本次操作所用之列。
+  5. **引數**:`change` 為 `(mode, data, res)`,`res` 為複本(R35);`error` 為 `(mode, data, err)`。逐筆發出者(`save`、`del`)之列為複本(`evRow`,同樣遮蔽原型上之存取器,R44);巢狀過深而無法再複製者 `data` 為 `null`,同不可讀之數據(R23),同批其後各筆照常處理。
   6. **時機**:`change` 於操作整批成功後、函數回傳前發出一次,含 0 筆異動,實際筆數看 `res`;`save` 逐筆新增時另發之 `insert` 於該筆寫入後發出。整批 reject 者不發 `change`。
 - **站點**:`rg -n "evEmit\(" src/WOrmReladb.mjs` → 2 處(`emitChange`、`emitError`);`rg -n "\bee\.emit\(" src/` → 0 處。
 - **測試**:`test/api-evthandler.test.mjs`(情境於 `test/tools/evtScenario.mjs`,以子行程執行並計未處理之拒絕,須為 0):一個監聽函數(同步拋錯、`async` 拒絕)、多個(前者拋錯而後者照收)、`once`、`error` 監聽函數自己拒絕、交易中與逐筆發送、監聽函數內呼叫 `select` 而不等待。
@@ -32,11 +32,12 @@
 
 - **狀態**:已套(晚於 1.1.108)。
 - **規則**(編號同測試之 R44-1 至 R44-3):
-  1. **只看自有可列舉之欄位,檢核所見即寫入之值**:複製、日期檢核(`genDateChecker`)、位元組值檢核與寫入皆只看之。自有存取器於複製時恰讀一次而成資料屬性。**原型上之存取器一律不執行**:複本以同一原型建立,原型鏈上之存取器(可列舉者、主鍵欄、型別標籤與轉文字或日期時所讀之鍵)於複本各層以不可列舉之資料屬性遮蔽,故其後之檢核(wsemi `chkOrmData` 會走訪繼承之可列舉鍵)與 sequelize 皆讀不到之;由其取得之主鍵、日期、文字視為未帶。例外:列內巢狀物件之 `constructor` 與型別標籤,於複製時由 lodash 讀取。原型鏈上有 `Proxy` 者無從遮蔽,複本之原型改為 `Object.prototype`。原型上之資料屬性不寫入(R25 ⑤),其字串仍受良構檢核(R13)。
-  2. **`insert`、`insertBulk`、`save` 之批次含有不是物件之元素者整批拒絕**:先於補主鍵、檢核字串與任何寫入,訊息 `invalid data[<索引>]: must be an object`(索引最小者),`error` 事件恰一次,與 `opt.autoGenPk` 無關。`null`、數字、字串、陣列、函數、`Map`、`Date` 等皆屬之。`del` 維持逐筆 `ok: 0`,不採用該元素之主鍵欄。沒有資料者(`[]`、`[null]`、`['']`、`[NaN]`、`[[]]`,R37)不變,回空結果。
-  3. **是否為陣列只看 `Array.isArray`**:以 `Symbol.toStringTag` 標示為 `Array` 之物件為一列。類別實例、無原型物件、有自有可列舉字串鍵而帶自訂標籤之物件皆為一列;`Map`、`Set`、`Date`、函數、位元組值等內建型別(以內部槽判定,不看標籤)與原始值不是列;沒有自有可列舉字串鍵而標籤不是 `[object Object]` 者(`URL`、`Blob` 等)不是列。
-  4. **深層複製用 wsemi `cloneData`**:一列之各欄一次複製,同一列內之共用參照與循環參照照原樣,列內指向該列自己之參照改指向新列;各列彼此獨立。已分離之緩衝區無法複製而整批拒絕(R23)。他領域(vm、jest)之 `ArrayBuffer`、`SharedArrayBuffer`、型別陣列、`Map`、`Set`、`Date` 之結果同本領域同類之值。
-- **單一擁有者**:`src/hasRows.mjs`(`isRow`、`hasRows`)、`src/copyRows.mjs`(`cloneRow`、`copyRows`、`chkRows`)。原 `src/cloneData.mjs` 已刪除。
-- **站點**:`rg -n "copyRows\(|cloneRow\(|chkRows\(" src/WOrmReladb.mjs` → 3 處(`snapData`、`evRow`、`assertRows` 各 1);`rg -n "assertRows\(" src/WOrmReladb.mjs` → 4 處 = 定義 1 + `insert`、`insertBulk`、`save` 各 1。
-- **測試**:`test/unit-rowshape.test.mjs`(判定與遮蔽之直接單元測試)、`test/unit-cvbytes.test.mjs`(複製與遮蔽)、`test/api-callsnap.mjs`(存取器於被讀取時改寫自有欄位〔日期、主鍵、文字〕者寫入內容與檢核所見相同且被呼叫 0 次、偽造標籤、批次中不是物件之元素、他領域與已分離之緩衝區)、`test/api-rowinput.mjs`(自有存取器恰讀一次)、`test/api-pkgiven.mjs`、`test/api-pkown.mjs`。
+  1. **只看自有可列舉之欄位,檢核所見即寫入之值**:複製、日期檢核(`genDateChecker`)、位元組值檢核與寫入皆只看之。自有存取器於複製時恰讀一次而成資料屬性。**原型上之存取器一律不執行**:複本以同一原型建立,原型鏈上之存取器(可列舉者、主鍵欄、型別標籤與轉文字或日期時所讀之鍵)於複本各層以不可列舉之資料屬性遮蔽,故其後之檢核(wsemi `chkOrmData` 會走訪繼承之可列舉鍵)與 sequelize 皆讀不到之;由其取得之主鍵、日期、文字視為未帶。作法為統一規格 T15.4,由共用之 `src/hideAccessors.mjs` 為之,本套件所給之 `keys` 為主鍵欄與 `src/copyRows.mjs` 之 `KEYS_READ`。例外:列內巢狀物件之 `constructor` 與型別標籤,於複製時由 lodash 讀取。原型上之資料屬性不寫入(R25 ⑤),其字串仍受良構檢核(R13)。
+  2. **`insert`、`insertBulk`、`save` 之批次含有不是物件之元素者整批拒絕**:先於補主鍵、檢核字串與任何寫入,訊息 `invalid data[<索引>]: must be an object`(索引最小者),`error` 事件恰一次,與 `opt.autoGenPk` 無關。`null`、數字、字串、陣列、函數、`Map`、`Date` 等皆屬之。`del` 維持逐筆 `ok: 0`,不讀取該元素之主鍵欄(`chkWf` 亦同)。不是一列之元素不複製、不讀取其成員,`error` 事件之 `data` 內為原物件;位元組值除外,照常複製而不能讀取者整批拒絕。沒有資料者(`[]`、`[null]`、`['']`、`[NaN]`、`[[]]`,R37)不變,回空結果。
+  3. **是否為陣列只看 `Array.isArray`**:以 `Symbol.toStringTag` 標示為 `Array` 之物件為一列。判準為統一規格 T15.2:內建型別之物件(含 `Blob`、`File`、`URL` 與以內建類別之原型為原型者)不論有無自有欄位皆不是一列。判斷使用端所給之列者一律用 `isRow`,不用 wsemi 之 `isobj`、`iseobj`。
+  4. **深層複製用 wsemi `cloneData`**:一列之各欄一次複製,同一列內之共用參照與循環參照照原樣,列內指向該列自己之參照改指向新列;各列彼此獨立。位元組值由共用之 `src/copyBytes.mjs` 複製(統一規格 T15.3),不能讀取者(已分離,或緩衝區縮小至容不下)整批拒絕(R23)。他領域(vm、jest)之 `ArrayBuffer`、`SharedArrayBuffer`、型別陣列、`Map`、`Set`、`Date` 之結果同本領域同類之值。
+- **單一擁有者**:共用檔 `src/hasRows.mjs`(`isRow`、`hasRows`、`isBuiltin`)、`src/copyBytes.mjs`、`src/hideAccessors.mjs`,於 w-orm 系列各套件逐位元組相同(統一規格 T15.1);`src/copyRows.mjs`(`copyRows`、`chkRows`)與 w-orm-mdb 逐字相同。改其一須同步。
+- **站點**:`rg -n "copyRows\(|chkRows\(" src/WOrmReladb.mjs` → 3 處(`snapData`、`evRow`、`assertRows` 各 1);`rg -n "assertRows\(" src/WOrmReladb.mjs` → 4 處 = 定義 1 + `insert`、`insertBulk`、`save` 各 1。
+- **由列另建之物件**:交給監聽函數者,遮蔽不得失去。站點全集二處:`evRow`(經 `copyRows`)與 `cvBytes`(以 `Object.getOwnPropertyDescriptors` 另建,帶同不可列舉之屬性);`dropUndef`、`fixWriteSql` 之 `cvRow`、`shadowPk` 所建者不交給監聽函數。
+- **測試**:`test/unit-hasrows.test.mjs`、`unit-copybytes`、`unit-hideaccessors`(共用檔之行為)、`test/unit-rowshape.test.mjs`(判定與遮蔽之直接單元測試)、`test/unit-cvbytes.test.mjs`(複製與遮蔽)、`test/api-callsnap.mjs`(存取器於被讀取時改寫自有欄位〔日期、主鍵、文字〕者寫入內容與檢核所見相同且被呼叫 0 次、偽造標籤、批次中不是物件之元素、他領域與已分離之緩衝區)、`test/api-rowinput.mjs`(自有存取器恰讀一次)、`test/api-pkgiven.mjs`、`test/api-pkown.mjs`。
 - **已知限制**:帶自訂標籤之物件作為欄位值(不是列)時,深層複製原樣交回而與呼叫端共用;`Map` 之鍵亦不複製。

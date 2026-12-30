@@ -1,6 +1,6 @@
 import assert from 'assert'
 import Sequelize from 'sequelize'
-import cvFind, { getColKind, normPk, chkFindShape } from '../src/cvFind.mjs'
+import cvFind, { getColKind, getColScale, normPk, chkFindShape } from '../src/cvFind.mjs'
 import cvOrmFind from 'wsemi/src/cvOrmFind.mjs'
 import cvCases from 'wsemi/src/_cvOrmFindCases.mjs'
 
@@ -9,7 +9,7 @@ import cvCases from 'wsemi/src/_cvOrmFindCases.mjs'
 //斷言分兩類: 拒收(reject之訊息)與方言專屬之SQL片段(ESCAPE、N前綴、LOWER內之實際欄名);
 //命中集合之語意由test/api-suite.mjs之find段於sqlite與mssql實際執行斷言, 本檔不以SQL之括號結構作斷言
 //第33項批1(R11): 形狀層由wsemi之cvOrmFind單一擁有, 本檔之舊案中屬形狀層者改以其訊息斷言reject, 被移除之功能($not $nor $regex $exists、RegExp、Symbol Op、陣列值等)改為reject案;
-//對應CLAUDE_rulebook.md之R1–R6與R8(normPk);「審計02」組為R3欄位引用不變式(斷言SQL含欄名及引用次數, 非括號結構)、R4欄名解析、R4 ctx.dateNoTz
+//對應sgud/rule之R1–R6(R4在rulebook_find_value.md, 其餘在rulebook_find.md)與R8(normPk, 在rulebook_pk.md);「審計02」組為R3欄位引用不變式(斷言SQL含欄名及引用次數, 非括號結構)、R4欄名解析、R4 ctx.dateNoTz
 
 
 let Op = Sequelize.Op
@@ -24,6 +24,7 @@ let defs = {
     'dec': Sequelize.DECIMAL(10, 2),
     'decBare': Sequelize.DECIMAL,
     'dec18': Sequelize.DECIMAL(18),
+    'dec0': Sequelize.DECIMAL(10, 0),
     'b': Sequelize.BOOLEAN,
     'd': Sequelize.DATE,
     'do': Sequelize.DATEONLY,
@@ -347,12 +348,37 @@ describe('cvFind', function() {
         throwsMsg(() => cvFind({ decBare: 'abc' }, LT.ctx), 'does not match column type [num]')
     })
 
+    it('R4 getColScale: 未給精度之DECIMAL於sqlite、postgres不限制小數位, 於mssql、mysql、mariadb為0; 給了精度者不論資料庫種類皆照其小數位', function() {
+        let { attrs } = LT.ctx
+        for (let [dialect, bare] of [['sqlite', null], ['postgres', null], ['mssql', 0], ['mysql', 0], ['mariadb', 0]]) {
+            assert.deepEqual(['decBare', 'dec', 'dec18', 'dec0', 'i'].map((k) => getColScale(attrs, k, dialect)), [bare, 2, 0, 0, null], dialect)
+        }
+        assert.strictEqual(getColScale(attrs, 'decBare'), 0)
+    })
+
+    it('R4、R8 postgres之DECIMAL: 未給精度者收任意小數位之文字與主鍵, 給了精度者照其小數位', function() {
+        let ctx = { ...LT.ctx, dialect: 'postgres' }
+        for (let [k, v, scale] of [['decBare', '0.05', null], ['decBare', '0.000001', null], ['dec', '0.05', null], ['dec', '0.005', 2], ['dec0', '0.05', 0], ['dec0', '5', null]]) {
+            for (let [find, more] of [[{ [k]: v }, {}], [{ [k]: { $in: [v] } }, {}], [{ [k]: v }, { pk: k }], [{ [k]: Number(v) }, { pk: k }]]) {
+                let run = () => cvFind(find, { ...ctx, ...more })
+                if (scale === null) {
+                    assert.doesNotThrow(run, `${k} ${v}`)
+                }
+                else {
+                    throwsMsg(run, `does not match column type [num] with scale [${scale}]`)
+                }
+            }
+            //normPk所收之scale即取自getColScale
+            assert.strictEqual(normPk(v, 'num', getColScale(ctx.attrs, k, 'postgres')).kind, scale === null ? 'ok' : 'mismatch', `normPk ${k} ${v}`)
+        }
+    })
+
 })
 
 
 describe('cvFind 審計02', function() {
 
-    //規格句(CLAUDE_rulebook.md):
+    //規格句(sgud/rule/rulebook_find.md, R4在rulebook_find_value.md):
     //  [最低要求②] 〈條件(find)之支援範圍〉:不支援之運算子與無法轉譯之值必須reject, 不得靜默忽略、改變語意或擴大刪除範圍; ③不得因條件清單恰為空而刪全表
     //  [R3]  欄位層運算子產生之每個子式, 其SQL必含該欄名(欄位引用不變式); 常數僅限文件層
     //  [R5]  $in:[]恆假、$nin:[]恆真(含NULL列)、$not:{$in:[]}為全部; 空集合須引用其欄位且只引用一次
@@ -925,7 +951,7 @@ describe('cvFind 審計02', function() {
         }
     })
 
-    it('[R4 dateNoTz] \'local\': 曆法上或主機時區下不存在之時刻拒收, 夏令重疊取較早者', function() {
+    it('[R4 dateNoTz] \'local\': 曆法上不存在、主機時區下不存在、主機時區下出現兩次之時刻皆拒收, 後二者各有其訊息; 於運算子與陣列內者訊息指向其位置', function() {
         let bads = [
             '2026-02-30T00:00:00', '2026-02-29T12:00:00', '2026-13-01T00:00:00', '2026-00-10T00:00:00', '2026-01-01T24:00:00', '2026-01-01T23:60:00',
             '2026-01-01T23:59:60', '2026-01-01T25:00:00',
@@ -934,8 +960,11 @@ describe('cvFind 審計02', function() {
             throwsMsg(() => cvFind({ d: s }, { ...LT.ctx, dateNoTz: 'local' }), '[date]')
         }
         withTz('America/New_York', () => {
-            throwsMsg(() => cvFind({ d: '2026-03-08T02:30:00' }, { ...LT.ctx, dateNoTz: 'local' }), '[date]') //夏令起始跳過之時刻
-            assert.ok(LT.where({ d: '2026-11-01T01:30:00' }, { dateNoTz: 'local' }).indexOf('2026-11-01 05:30:00.000 +00:00') >= 0) //重疊取EDT(較早)
+            for (let [s, why] of [['2026-03-08T02:30:00', 'does not exist'], ['2026-11-01T01:30:00', 'occurs twice']]) { //夏令起始跳過之時刻, 夏令結束回撥之時刻
+                for (let [find, at] of [[{ d: s }, 'find.d'], [{ d: { $gte: s } }, 'find.d.$gte'], [{ $or: [{ i: 1 }, { d: { $in: ['2026-01-01T00:00:00', s] } }] }, 'find.$or[1].d.$in[1]']]) {
+                    assert.throws(() => cvFind(find, { ...LT.ctx, dateNoTz: 'local' }), { message: `invalid find: date-time ${why} in the host time zone at [${at}]` })
+                }
+            }
         })
     })
 
@@ -1055,7 +1084,7 @@ describe('cvFind 審計02', function() {
 
 describe('cvFind 最終審(run05)', function() {
 
-    //規格句(CLAUDE_rulebook.md R4欄名解析、R2、R4 原生Symbol):
+    //規格句(sgud/rule/rulebook_find_value.md R4欄名解析、sgud/rule/rulebook_find.md R2、R4 原生Symbol):
     //  [R4欄名解析(b)] 鍵或其映射後之資料庫欄名為sequelize於轉成SQL前改寫或重新解讀者reject: 空字串(_joinKeyValue遇空鍵只回值)、首尾皆$(isColString只比首尾字元)、field非非空字串
     //  [R4欄名解析(c)] sequelize之反查須即本屬性, 且共用一欄時只收最後定義者(實體欄之型別由最後定義者決定)
     //  [R4] attrs須為sequelize之rawAttributes形狀(一般物件、無Symbol鍵、自有字串鍵皆可列舉), 否則cvFind與sequelize看到不同之屬性集合
@@ -1151,7 +1180,7 @@ describe('cvFind 最終審(run05)', function() {
 
 describe('cvFind 第33項批1(R11 系列條件白名單接線)', function() {
 
-    //規格句(CLAUDE_rulebook.md R11): cvFind第一步經wsemi之cvOrmFind(maxList:999)檢核並取複本, 其後只走訪複本; 對已檢核之複本再呼叫為冪等(w-orm-mdb於其normFind後再呼叫cvFind);
+    //規格句(sgud/rule/rulebook_find.md R11): cvFind第一步經wsemi之cvOrmFind(maxList:999)檢核並取複本, 其後只走訪複本; 對已檢核之複本再呼叫為冪等(w-orm-mdb於其normFind後再呼叫cvFind);
     //$and/$or清單超過32項者分組為平衡樹(SQLite運算式樹深度上限); ctx.escape與ctx.dialect已不使用
 
     let pkS = { type: Sequelize.STRING, primaryKey: true }

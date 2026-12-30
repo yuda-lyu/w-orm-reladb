@@ -8,7 +8,7 @@ import { createRequire } from 'module'
 //(mssql 之 tedious、mysql 之 mysql2、mariadb 之 mariadb、postgres 之 pg 之連線物件, 皆為 EventEmitter, 無監聽者之'error'事件即未捕捉例外)
 //  R18-5 依賴盤點: 已安裝之 sequelize(主版本 6)之四個網路方言之 connection-manager 皆於連線建立後掛永久'error'監聽並自連線池移除該連線(this.pool.destroy(connection))
 //  R18-6 判定式之負向對照: 無此監聽或只有連線建立期間之 once 監聽者, 判定為否(證明 R18-5 非空轉)
-//註: 本檔只讀原始碼(盤點), 不證明行為; 行為以真後端驗證者見 api-connerr(mssql); postgres、mysql、mariadb 之驅動非本套件之依賴, 其真後端實測見 sgud/exp/experience.md 之第 209 項紀錄(一次性探測, 腳本未入庫)
+//註: 本檔只讀原始碼(盤點), 不證明行為; 行為以真後端驗證者見 api-connerr(mssql); postgres、mysql、mariadb 之驅動非本套件之依賴, 其真後端實測見 sgud/exp/experience_20261109.md 之第 209 項紀錄(一次性探測, 腳本未入庫)
 
 
 let require = createRequire(import.meta.url)

@@ -1,24 +1,22 @@
 import isestr from 'wsemi/src/isestr.mjs'
 import chkOrmStr from 'wsemi/src/chkOrmStr.mjs'
 import chkReadable from 'wsemi/src/chkReadable.mjs'
+import { isBuiltin } from './hasRows.mjs'
 
 
 //決定儲存位置之設定(統一規格T14): 建構之opt本身, 與opt.url、opt.db、opt.cl. 給了而無效者拒絕, 不改用預設, 否則資料寫進沒有人指定之位置而沒有任何提示;
 //undefined、null為未給, 取預設. 皆於建構時同步拋錯, 先於建立任何檔案、資料夾與開啟資料庫; 訊息為固定詞彙, 不回顯輸入值
+//本檔於w-orm系列各套件逐位元組相同(統一規格T15), 改其一須各套件同步
 
 
-//reBuiltin, 內建型別之標籤
-let reBuiltin = /^\[object (\w*Array|\w*ArrayBuffer|DataView|(Weak)?(Map|Set)|String|Number|Boolean|Symbol|BigInt|Date|RegExp|Error|Promise|Arguments|URL(SearchParams)?)\]$/
-
-
-//isObj, 是否為物件: 類別實例、無原型物件、模組命名空間(import * as opt)與自訂標籤之物件皆是, 故不用wsemi之isobj(只收標籤為[object Object]者);
-//null亦回true(未給). 標籤讀取拋錯者不在此判定, 由其後各鍵之讀取決定
+//isObj, 是否為物件: 類別實例、無原型物件、模組命名空間(import * as opt)與自訂標籤之物件皆是; null亦回true(未給)
+//陣列與內建型別(見hasRows.mjs)不是, 不看可偽造之標籤. 判定時拋錯者(已撤銷之Proxy)不在此判定, 由其後各鍵之讀取決定
 let isObj = (v) => {
     if (typeof v !== 'object') {
         return false
     }
     try {
-        return !reBuiltin.test(Object.prototype.toString.call(v))
+        return v === null || !(Array.isArray(v) || isBuiltin(v))
     }
     catch (err) {
         return true

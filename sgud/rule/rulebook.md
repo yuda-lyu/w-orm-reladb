@@ -9,59 +9,70 @@
 
 ## 分冊索引
 
-2026-12-24 起依類型分冊(只搬移,節號、標題與內容不變)。他處所引之「帳本 R<編號>」或舊檔名 `CLAUDE_rulebook.md` 之條號,依下表找到所在之檔。新增規則時,編號續用、寫入所屬分冊,並於本表加一列。各規則之盤點指令與站點全集寫於該規則之內。
+2026-12-24 起依類型分冊,2026-12-30 續拆(只搬移,節號、標題與內容不變)。他處所引之「帳本 R<編號>」或舊檔名 `CLAUDE_rulebook.md` 之條號,依下表找到所在之檔。新增規則時,編號續用、寫入所屬分冊,並於本表加一列。各規則之盤點指令與站點全集寫於該規則之內。
 
 | 檔 | 內容 |
 |---|---|
 | `rulebook.md`(本檔) | 總說明、分冊索引、已知限制 |
-| `rulebook_find.md` | 條件(find)與日期;深引用者之接線契約、支援範圍、`delAll` 與 find 之頂層語意、系列條件白名單 |
-| `rulebook_write.md` | 寫入與主鍵 |
+| `rulebook_find.md` | 條件(find)之單一擁有者、鍵與運算子、NULL、入口檢核(R1～R3、R5、R6、R11);`_lowerFindCases` 契約表(R15);mssql 大量同欄 `<>` 之編譯成本(R24);深引用者之接線契約、支援範圍、`delAll` 與 find 之頂層語意、系列條件白名單 |
+| `rulebook_find_value.md` | 值檢核、型別不符之值不交 sequelize、欄名解析(嚴格鍵)、`ctx.dateNoTz`(R4) |
+| `rulebook_date.md` | 無時區浮動時間 `floating` 與 `toFloating`(R14);曆法判定單一出處(R26);日期字串之日期與時分秒須合法(R27);`dateNoTz: 'local'` 之主機時區換算(R28) |
+| `rulebook_write.md` | 寫入側 DATE 範圍檢核(R12);defaultScope 與傳入 where 之合併(R16);多筆 `insert`、`insertBulk` 全有全無與死結重做(R33);寫入完成後之關閉失敗(R34);`change` 事件之複本(R35) |
+| `rulebook_pk.md` | 主鍵值之正規化與型別(R8);「給了而非字串或有限數字」即拒絕(R22);只認自有可列舉之屬性(R25);`insert` 之「主鍵已存在」只以主鍵查詢為準(R32) |
+| `rulebook_str.md` | 主鍵、寫入資料、`opt` 之字串良構(R13) |
+| `rulebook_readable.md` | 不可讀之輸入依原失敗通道拒絕(wsemi `chkReadable`)(R23) |
+| `rulebook_row.md` | 一批之列、`[{}]`、沒有資料、同批同主鍵(R37);值為 `undefined` 之欄、`save` 之內容相同與欄之取代(R38);`BLOB` 欄之位元組值與 `Blob`(R39) |
 | `rulebook_model.md` | model 檔、發布產物與建構設定 |
-| `rulebook_conn.md` | 連線、錯誤管道與診斷輸出 |
+| `rulebook_conn.md` | 儲存位置與連線設定:`opt.storage` 之拒收(R20)、mssql 預設加密(R21)、`opt.url` 帳密之編碼(R36)、決定儲存位置之設定給了而無效者拒絕(R40)、每次初始化各自持有實例(R43) |
+| `rulebook_errmsg.md` | 錯誤管道、關閉守門、取訊息與逐筆 `err`(R7);連線於空檔被中斷(R18);sqlite 之 storage 無法開啟(R19);診斷與錯誤詞彙之收斂(R31);連線或認證失敗者不留開啟之連線(R47) |
+| `rulebook_diag.md` | 診斷輸出之單一出口與預設安全、`logDetail`、`funLog`、SQL 紀錄、`throwUrlErr`、`genModelsByDB`(R17、R17-1～R17-7) |
+| `rulebook_diag_wsemi.md` | 遮罩、摘要與出口之現行實作:改用 wsemi `getDiag`、`getDiagSecrets` 之宣告、處置判準與站點全集(R17-8);原始碼掃描之註解去除方式(R17-9) |
 | `rulebook_evt.md` | 事件、呼叫當下之快照與資料之複製 |
-| `rulebook_breaking.md` | 破壞性變更紀錄 |
+| `rulebook_breaking.md` | 破壞性變更紀錄:2026-12-24 起 |
+| `rulebook_breaking_20261215.md` | 破壞性變更紀錄:2026-11-09 至 2026-12-15(td01、第 557、569、846、866、1204 項) |
+| `rulebook_breaking_20261031.md` | 破壞性變更紀錄:2026-10-16 至 2026-10-31(run03、審計02 與 run04、第 33、66、78、87、94、208、210、213 項) |
 
 | 條號 | 主題 | 分冊 |
 |---|---|---|
 | R1 | 條件(find)之單一擁有者與共用 | `rulebook_find.md` |
 | R2 | 鍵之迭代、辨識與建構 | `rulebook_find.md` |
 | R3 | 運算子白名單與恆真恆假 | `rulebook_find.md` |
-| R4 | 值檢核;欄名解析(嚴格鍵);`ctx.dateNoTz` | `rulebook_find.md` |
+| R4 | 值檢核;欄名解析(嚴格鍵);`ctx.dateNoTz` | `rulebook_find_value.md` |
 | R5 | `$in`/`$nin` 與 NULL | `rulebook_find.md` |
 | R6 | `$regex`(已移除) | `rulebook_find.md` |
-| R7 | 錯誤管道、關閉守門、取訊息與逐筆 `err` | `rulebook_conn.md` |
-| R8 | 主鍵值之正規化與型別 | `rulebook_write.md` |
+| R7 | 錯誤管道、關閉守門、取訊息與逐筆 `err` | `rulebook_errmsg.md` |
+| R8 | 主鍵值之正規化與型別 | `rulebook_pk.md` |
 | R9 | model 檔之載入(`importModels`) | `rulebook_model.md` |
 | R10 | 發布產物(dist)之可用性 | `rulebook_model.md` |
 | R11 | 條件之入口檢核:系列白名單 | `rulebook_find.md` |
 | R12 | 寫入側 DATE 範圍檢核 | `rulebook_write.md` |
-| R13 | 字串良構 | `rulebook_write.md` |
-| R14 | 無時區浮動時間(`floating`、`toFloating`) | `rulebook_find.md` |
+| R13 | 字串良構 | `rulebook_str.md` |
+| R14 | 無時區浮動時間(`floating`、`toFloating`) | `rulebook_date.md` |
 | R15 | `_lowerFindCases` 契約表 | `rulebook_find.md` |
 | R16 | defaultScope 與傳入 where 之合併 | `rulebook_write.md` |
-| R17 | 診斷輸出之單一出口與預設安全(標籤、遮罩) | `rulebook_conn.md` |
-| R18 | 連線於空檔被中斷不使行程終止 | `rulebook_conn.md` |
-| R19 | sqlite 之 storage 無法開啟時各函數須 settle | `rulebook_conn.md` |
+| R17 | 診斷輸出之單一出口與預設安全(標籤、遮罩) | `rulebook_diag.md`;R17-8、R17-9 在 `rulebook_diag_wsemi.md` |
+| R18 | 連線於空檔被中斷不使行程終止 | `rulebook_errmsg.md` |
+| R19 | sqlite 之 storage 無法開啟時各函數須 settle | `rulebook_errmsg.md` |
 | R20 | sqlite 之 `opt.storage` 之拒收 | `rulebook_conn.md` |
 | R21 | mssql 連線預設加密 | `rulebook_conn.md` |
-| R22 | 主鍵「給了而非字串或有限數字」即拒絕 | `rulebook_write.md` |
-| R23 | 讀取即拋錯之輸入依原失敗通道拒絕 | `rulebook_write.md` |
+| R22 | 主鍵「給了而非字串或有限數字」即拒絕 | `rulebook_pk.md` |
+| R23 | 讀取即拋錯之輸入依原失敗通道拒絕 | `rulebook_readable.md` |
 | R24 | mssql 編譯大量同欄 `<>` 條件之成本 | `rulebook_find.md` |
-| R25 | 主鍵與寫入欄位只認自有可列舉之屬性 | `rulebook_write.md` |
-| R26 | 日期之曆法判定單一出處 | `rulebook_find.md` |
-| R27 | 日期字串之日期與時分秒須合法 | `rulebook_find.md` |
-| R28 | `dateNoTz: 'local'` 之主機時區換算 | `rulebook_find.md` |
+| R25 | 主鍵與寫入欄位只認自有可列舉之屬性 | `rulebook_pk.md` |
+| R26 | 日期之曆法判定單一出處 | `rulebook_date.md` |
+| R27 | 日期字串之日期與時分秒須合法 | `rulebook_date.md` |
+| R28 | `dateNoTz: 'local'` 之主機時區換算 | `rulebook_date.md` |
 | R29 | 模型檔外來文字之單一出口;型別名與表名先驗證 | `rulebook_model.md` |
 | R30 | 建構 opt 只讀不寫;埠號、`modelType`、`autoInsert` 之無效值 | `rulebook_model.md` |
-| R31 | 診斷與錯誤詞彙之收斂 | `rulebook_conn.md` |
-| R32 | `insert` 之「主鍵已存在」只以主鍵查詢為準 | `rulebook_write.md` |
+| R31 | 診斷與錯誤詞彙之收斂 | `rulebook_errmsg.md` |
+| R32 | `insert` 之「主鍵已存在」只以主鍵查詢為準 | `rulebook_pk.md` |
 | R33 | 多筆 `insert`、`insertBulk` 全有全無;死結重做 | `rulebook_write.md` |
 | R34 | 寫入完成後之關閉失敗不改寫結果 | `rulebook_write.md` |
 | R35 | `change` 事件之結果為複本 | `rulebook_write.md` |
 | R36 | `opt.url` 之帳密以百分比編碼書寫 | `rulebook_conn.md` |
-| R37 | 一批之列、`[{}]`、沒有資料時之選項檢核、同批同主鍵 | `rulebook_write.md` |
-| R38 | 值為 `undefined` 之欄、`save` 之內容相同與欄之取代 | `rulebook_write.md` |
-| R39 | `BLOB` 欄之位元組值與 `null`,文字、數值、日期、布林欄不可存入位元組值,`Blob` 不可存入,數據與事件之位元組為獨立之複本 | `rulebook_write.md` |
+| R37 | 一批之列、`[{}]`、沒有資料時之選項檢核、同批同主鍵 | `rulebook_row.md` |
+| R38 | 值為 `undefined` 之欄、`save` 之內容相同與欄之取代 | `rulebook_row.md` |
+| R39 | `BLOB` 欄之位元組值與 `null`,文字、數值、日期、布林欄不可存入位元組值,`Blob` 不可存入,數據與事件之位元組為獨立之複本 | `rulebook_row.md` |
 | R40 | 決定儲存位置之設定給了而無效者拒絕(建構與 `genModelsByDB`) | `rulebook_conn.md` |
 | R41 | 事件之發送:每個監聽函數皆被呼叫,其出錯不影響操作 | `rulebook_evt.md` |
 | R42 | 引數於呼叫當下取快照 | `rulebook_evt.md` |
@@ -69,7 +80,8 @@
 | R44 | 列之形狀、複製與檢核:檢核之值即寫入之值 | `rulebook_evt.md` |
 | R45 | model 檔載入失敗之訊息、改寫後之重新載入 | `rulebook_model.md` |
 | R46 | `opt.fdModels` 之解析時點、`genModelsByTabs` 之 `fd` | `rulebook_model.md` |
-| R47 | 連線或認證失敗者不留開啟之連線 | `rulebook_conn.md` |
+| R47 | 連線或認證失敗者不留開啟之連線 | `rulebook_errmsg.md` |
+| R48 | `sqlite3` 為選用依賴 | `rulebook_model.md` |
 
 ## 已知限制(文件化)
 

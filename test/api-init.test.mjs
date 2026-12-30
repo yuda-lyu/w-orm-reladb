@@ -1,3 +1,5 @@
+import fs from 'fs'
+import Module from 'module'
 import assert from 'assert'
 import wo from '../src/WOrmReladb.mjs'
 
@@ -45,6 +47,57 @@ describe('initSequelize throws', function() {
             assert.deepStrictEqual(evs[0].data, data)
             assert.strictEqual(evs[0].settled, false, `${mode} 之error事件須於reject之前發出`)
         }
+    })
+
+})
+
+
+//rulebook R48: sqlite3為選用依賴, 沒有裝上者安裝仍成功, 用到sqlite才失敗
+describe('sqlite3沒有裝上', function() {
+
+    //withoutSqlite3, 令sqlite3如同沒有安裝(載入時MODULE_NOT_FOUND), 結束後還原; 改_load而不改_resolveFilename: 同一行程先前載入過者, 其解析結果已有快取
+    let withoutSqlite3 = async (fn) => {
+        let old = Module._load
+        Module._load = function(request, ...rest) {
+            if (request === 'sqlite3') {
+                throw Object.assign(new Error('Cannot find module \'sqlite3\''), { code: 'MODULE_NOT_FOUND' })
+            }
+            return old.call(this, request, ...rest)
+        }
+        try {
+            return await fn()
+        }
+        finally {
+            Module._load = old
+        }
+    }
+
+    it('只列於optionalDependencies, 且package-lock.json與之相同', function() {
+        for (let pj of [JSON.parse(fs.readFileSync('./package.json', 'utf8')), JSON.parse(fs.readFileSync('./package-lock.json', 'utf8')).packages['']]) {
+            assert.strictEqual(pj.dependencies.sqlite3, undefined)
+            assert.ok(/^\^\d+\.\d+\.\d+$/.test(pj.optionalDependencies.sqlite3), String(pj.optionalDependencies.sqlite3))
+        }
+    })
+
+    it('各函數reject並指明缺少之套件, 七函數另發一次error事件; 建構本身與其他資料庫之建構不受影響', async function() {
+        await withoutSqlite3(async () => {
+            let w = wo({ url: 'sqlite://:', storage: './test/_tmp/none/no-sqlite3.sqlite', db: 'worm', cl: 'users', fdModels: './models' })
+            let evs = []
+            w.on('error', (mode, data, err) => evs.push([mode, err]))
+            for (let [mode, isEv, fn] of [
+                ['select', true, () => w.select()],
+                ['insert', true, () => w.insert({ id: 'k1' })],
+                ['createStorage', false, () => w.createStorage()],
+                ['init', false, () => w.init()],
+            ]) {
+                evs = []
+                let r = await fn().then(() => 'RESOLVE', (err) => String(err.message))
+                assert.strictEqual(r, 'Please install sqlite3 package manually', mode)
+                assert.deepStrictEqual(evs, isEv ? [[mode, r]] : [])
+            }
+            assert.ok(wo({ url: 'mssql://u:p@127.0.0.1:1433', db: 'worm', cl: 'users', fdModels: './models' }))
+        })
+        assert.strictEqual(fs.existsSync('./test/_tmp/none/no-sqlite3.sqlite'), false)
     })
 
 })

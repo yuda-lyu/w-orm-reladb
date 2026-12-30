@@ -51,8 +51,15 @@ export let badOpts = [
     })('./a')],
     ['URL', () => new URL('file:///a')],
     ['URLSearchParams', () => new URLSearchParams('url=a')],
+    ['Blob', () => new Blob(['a'])],
+    ['Blob with a url', () => Object.assign(new Blob(['a']), { url: './a' })],
+    ['File', () => new File(['a'], 'a')],
+    ['DOMException', () => new DOMException('a')],
     ['class', () => class A {}],
     ['Proxy of an array', () => new Proxy([], {})],
+    ['array with the tag of an object', () => Object.defineProperty([], Symbol.toStringTag, { value: 'Object' })],
+    ['Map with the tag of an object', () => Object.defineProperty(new Map(), Symbol.toStringTag, { value: 'Object' })],
+    ['Date with the tag of an object', () => Object.defineProperty(new Date(0), Symbol.toStringTag, { value: 'Object' })],
 ]
 
 

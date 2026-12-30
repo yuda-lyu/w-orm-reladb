@@ -51,9 +51,12 @@ describe('一列與無數據之判定(R44)', function() {
         })
     }
 
-    it('沒有自有欄位而帶標籤之內建物件不是一列; 帶自有欄位者不看標籤', function() {
-        for (let v of [new URL('http://a'), new Blob(['a']), new AbortController()]) {
-            assert.equal(isRow(v), false)
+    it('沒有內部槽判定函數之內建物件, 不論有無自有欄位皆不是一列; 帶自有欄位之其他物件不看標籤', function() {
+        for (let mk of [() => new URL('http://a'), () => new Blob(['a']), () => new File(['a'], 'f'), () => new AbortController()]) {
+            for (let v of [mk(), Object.assign(mk(), { id: 'a' })]) {
+                assert.equal(isRow(v), false)
+                assert.equal(chkRows([{ id: 'a' }, v]), 'invalid data[1]: must be an object')
+            }
         }
         assert.equal(isRow({ id: 'a', [Symbol.toStringTag]: 'Map' }), true)
         assert.equal(isRow(Object.assign(withTag({}, boom), { id: 'a' })), true)
@@ -157,14 +160,17 @@ describe('複本對繼承之存取器之遮蔽(R44-1)', function() {
         assert.deepEqual([r.hi(), r.constructor, r instanceof U, Object.getOwnPropertyNames(r)], ['a!', U, true, ['id']])
     })
 
-    it('原型鏈上有Proxy者: 一般物件之原型改為Object.prototype, 陣列、Map、Set、Date維持其種類', function() {
+    it('原型鏈上有Proxy者: 一般物件之原型改為Object.prototype, 陣列、Map、Set、Date維持其種類而為該種類之實例; 不執行Proxy之ownKeys、getPrototypeOf、getOwnPropertyDescriptor', function() {
         let r = copyRows({ id: 'a', o: Object.assign(Object.create(new Proxy({}, { ownKeys: boom })), { v: 1 }) }, 'id')
         assert.equal(Object.getPrototypeOf(r.o), Object.prototype)
         assert.deepEqual(r.o, { v: 1 })
         for (let C of [Array, Map, Set, Date]) {
             class X extends C {}
-            Object.setPrototypeOf(X.prototype, new Proxy(Object.create(C.prototype), {}))
-            assert.ok(copyRows({ id: 'a', o: new X() }, 'id').o instanceof X, C.name)
+            let v = new X()
+            Object.setPrototypeOf(X.prototype, new Proxy(Object.create(C.prototype), { ownKeys: boom, getPrototypeOf: boom, getOwnPropertyDescriptor: boom }))
+            let c = copyRows({ id: 'a', o: v }, 'id').o
+            assert.ok(c !== v && Object.prototype.toString.call(c) === `[object ${C.name}]`, C.name)
+            assert.ok(c instanceof C, C.name)
         }
     })
 
@@ -174,6 +180,8 @@ describe('複本對繼承之存取器之遮蔽(R44-1)', function() {
         assert.deepEqual(Reflect.ownKeys(copyRows(v, 'id')).filter((x) => Object.prototype.propertyIsEnumerable.call(copyRows(v, 'id'), x)), ['id', k])
         assert.equal(Object.prototype.toString.call(copyRows(v, 'id')), '[object Object]')
         assert.equal(v[Symbol.toStringTag], 'X')
+        //訂閱函數可改寫、刪除所收到之列之欄位, 與一般物件相同
+        assert.deepEqual(Object.getOwnPropertyDescriptor(copyRows(v, 'id'), 'id'), { value: 'a', writable: true, enumerable: true, configurable: true })
     })
 
     it('不複製而仍為原物件者不被改動', function() {

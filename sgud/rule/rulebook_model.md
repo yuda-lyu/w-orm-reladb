@@ -41,11 +41,12 @@
 
 ## R45 model 檔載入失敗之訊息、改寫後之重新載入(2026-12-29,kb1774;第 1698 項)
 
-- **狀態**:已套(晚於 1.1.108)。
-- **規則**(編號同測試之 R45-1 至 R45-3):
+- **狀態**:已套(晚於 1.1.108;R45-4 晚於 1.1.109)。
+- **規則**(編號同測試之 R45-1 至 R45-4):
   1. **檔案存在而載入失敗**(語法錯誤、定義函數拋錯、不合法之 JSON):訊息為 `can not import model: <cl>, failed to load <cl>.<類型>`,不叫使用端去產生 model,不含路徑與原錯誤文字;原錯誤只進診斷輸出(`can not import model`,R17)。
-  2. **檔案不存在者,及連線、同步失敗者,訊息不變**。區別由 `importModels` 之 `opt.onLoadErr` 告知:載入失敗且該路徑為檔案時,於 reject 之前呼叫;未給者(w-orm-mdb)行為不變。
+  2. **檔案不存在者訊息不變**(連線、同步失敗者見 4.)。區別由 `importModels` 之 `opt.onLoadErr` 告知:載入失敗且該路徑為檔案時,於 reject 之前呼叫;未給者(w-orm-mdb)行為不變。
   3. **同一行程內改寫 model 檔者,其後之操作用新定義**:`requireModel` 比對檔案內容與上次載入成功時所記者,不同即清除該檔之模組快取而重新載入,相同者沿用而不重複執行檔案;`json` 本即每次讀取,兩者一致。model 檔再以 `require` 載入之其他檔不追蹤(README 載明)。
+  4. **model 已載入而建表失敗**(無法連線、無法開啟資料庫檔、資料庫拒絕該語句;2026-12-31):`createStorage` 之訊息為 `can not create table: <cl>`,診斷標籤為 `can not create table`,原錯誤只進診斷輸出;不叫使用端去產生已有之檔。區別由 `importModels` 之 `opt.onSyncErr` 告知,於 reject 之前呼叫;未給者行為不變。
 - **相容**:`requireModel(fn, sequelize, DataTypes)` 之簽章與路徑、`importModels` 之引數不變(w-orm-mdb 深層引用)。
 - **測試**:`test/api-modelload.test.mjs`。
 
@@ -56,3 +57,12 @@
   1. **`opt.fdModels` 於建構時解析為絕對路徑**(同 `opt.storage`),其後變更工作目錄不影響;`genModelsByDB`、`genModelsByTabs` 之輸出夾於呼叫當下解析。
   2. **`genModelsByTabs(fd, tabs, opt)` 之 `fd`**:`undefined`、`null` 為未給而用 `./models`;給了而不是有內容之字串(空字串、數字、物件等)、含孤立代理字元、任一段以點結尾者,於建立資料夾之前同步拋出 `invalid fd: ` 開頭之固定訊息,不改用預設。檢核與 `opt.fdModels` 同一份(`src/chkStoreOpt.mjs` 之 `getLoc`)。只有空白之字串照收,同 `opt.fdModels`。
 - **測試**:`test/api-modelload.test.mjs`、`test/unit-readable.test.mjs`(`fd` 不可讀者)。
+
+## R48 `sqlite3` 為選用依賴(2026-12-31;第 1483 項)
+
+- **狀態**:已套(晚於 1.1.109)。
+- **規則**:
+  1. **`sqlite3` 只列於 `optionalDependencies`**:其安裝腳本須連 GitHub,失敗時 npm 只略過它而不使整個安裝失敗;只用其他資料庫者不受影響。升版時以 `npm i sqlite3@<版本> --save-optional`,不得移回 `dependencies`。
+  2. **沒有裝上而用到 sqlite 者,各函數 reject `Please install sqlite3 package manually`**(sequelize 所給);建構本身不載入驅動,不拋錯。已裝上而安裝腳本未執行者為 `Could not locate the bindings file`。兩者之補救寫於 README〈Installation〉。
+  3. `src` 不得於頂層匯入 `sqlite3`,只由 sequelize 於建立實例時載入。
+- **測試**:`test/api-init.test.mjs`。

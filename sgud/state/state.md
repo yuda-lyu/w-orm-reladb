@@ -2,7 +2,7 @@
 
 本檔記當前已開發功能之最新狀態(各功能做到哪裡、對應之規則帳本條目與測試檔、已知缺口與待辦、最近一次驗證或發布之版本),只記現況、不寫過程(過程見 `sgud/exp/experience.md`)。藍圖(規則)見 `sgud/rule/rulebook.md` 之索引與其分冊。
 
-- 套件版本:`package.json` 1.1.108;R41～R47 與 README 末節〈Breaking changes〉「versions after 1.1.108」所列者(2026-12-29)晚於該版(發布由使用者負責)。依賴 `wsemi` `^1.9.129`、`w-auto-sequelize` `^1.0.131`、`tedious` `^20.6.0`(要求 Node >= 22)、`sqlite3` `^6.0.1`、`json5` `^2.2.3`、devDependency `w-package-tools` `^1.1.46`。本套件不直接 `import dayjs`(dist 內嵌之 dayjs 由 wsemi 帶入)。
+- 套件版本:`package.json` 1.1.109;README 末節〈Breaking changes〉「versions after 1.1.109」所列者(2026-12-31)晚於該版(發布由使用者負責)。依賴 `wsemi` `^1.9.132`、`w-auto-sequelize` `^1.0.132`、`tedious` `^20.6.0`(要求 Node >= 22)、`sqlite3` `^6.0.1`(選用依賴,R48)、`json5` `^2.2.3`、devDependency `w-package-tools` `^1.1.49`。本套件不直接 `import dayjs`(dist 內嵌之 dayjs 由 wsemi 帶入)。
 - 本檔於 2026-10-28(reladb-run01)首次建立;更早之功能現況請以 `sgud/rule/rulebook.md` 之 R1–R16 與〈破壞性變更紀錄〉為準。
 
 ## 功能現況
@@ -32,10 +32,13 @@
 | **所給之資料與寫入途中之事件皆為獨立之複本,含 `Buffer` 等之內容(經打包後之 dist 亦然)** | R39 之 12. | `api-rowinput` R39-7、`api-dist`、`unit-cvbytes`、`unit-diaglog`(站點全集) | 完成(2026-12-27;晚於 1.1.105) |
 | **mssql 之 `BLOB` 欄可給 `null`,`insertBulk` 之字串與陣列同 `insert`;文字、數值、日期、布林欄會存入位元組值者明確失敗** | R39 之 8.–11. | `api-rowinput` R39-3 至 R39-6(經 `api-sqlite`、`api-mssql`)、`unit-cvbytes` | 完成(2026-12-27;晚於 1.1.105);於產生寫入語句時判定,有效輸入之 setter 與 hook 次數同 1.1.105;已知限制見 R39 |
 | **`change`、`error` 之每個監聽函數皆被呼叫;同步拋錯與回傳之 Promise 被拒絕者各輸出一次診斷,不影響操作,不成為未處理之拒絕** | R41 | `api-evthandler`(情境於子行程 `test/tools/evtScenario.mjs`) | 完成(2026-12-29;晚於 1.1.108) |
-| **`find`、主鍵、`option` 於呼叫當下取快照;檢核所見即寫入之值,繼承之存取器不執行;批次中有不是物件之元素者整批拒絕;是否為陣列只看 `Array.isArray`** | R42、R44 | `api-callsnap`(經 `api-callsnap-sqlite`、`api-mssql`)、`unit-rowshape`、`unit-readable`、`unit-cvbytes` | 完成(2026-12-29;晚於 1.1.108);`src/hasRows.mjs`、`src/copyRows.mjs` 於 w-orm-mdb 有逐字相同者,改其一須同改 |
+| **`find`、主鍵、`option` 於呼叫當下取快照;檢核所見即寫入之值,繼承之存取器不執行;批次中有不是物件之元素者整批拒絕;是否為陣列只看 `Array.isArray`** | R42、R44 | `api-callsnap`(經 `api-callsnap-sqlite`、`api-mssql`)、`unit-rowshape`、`unit-readable`、`unit-cvbytes` | 完成(2026-12-29;晚於 1.1.108);`src/copyRows.mjs` 於 w-orm-mdb 有逐字相同者,改其一須同改 |
+| **列之判定、位元組值之複製、存取器之遮蔽、選項之檢核用系列共用檔 `src/hasRows.mjs`、`src/copyBytes.mjs`、`src/hideAccessors.mjs`、`src/chkStoreOpt.mjs`(統一規格 T15,各套件逐位元組相同,不得單獨改)** | R37、R39、R40、R44 | `unit-hasrows`、`unit-copybytes`、`unit-hideaccessors`、`unit-chkstoreopt`、`unit-rowshape` | 完成(2026-12-31;晚於 1.1.109) |
+| **會存入之 `Blob` 一律拒絕,含 setter、hook、預設值所設者;有 setter 之二進位欄,setter 收到所給之值,存入前才換為 `Buffer`** | R39 之 2.、3.、10. | `unit-cvbytes`、`api-rowinput` | 完成(2026-12-31;晚於 1.1.109) |
+| **實例於初始化成功後才列入開啟中者,`genTransaction()` 用最近一次成功者;`src/chkFileName.mjs` 供 w-orm-mdb 取用** | R43 之 2.、R40 | `api-callsnap`、`unit-chkfilename` | 完成(2026-12-31;晚於 1.1.109) |
 | **每次 `init()`、`createStorage()` 與各函數自行初始化者各自持有實例,逐實例判定已關閉,`close()` 可重複呼叫;`createStorage()` 於 `useStable` 時進佇列** | R43、R47、R36、R40 | `api-callsnap`、`api-connfail` | 完成(2026-12-29;晚於 1.1.108);加密 sqlite 同 R36 只以替代驅動驗 |
-| **model 檔存在而載入失敗者另有固定訊息;改寫後之內容於下次操作生效;`fdModels` 於建構時解析為絕對路徑;`genModelsByTabs` 之 `fd` 給了而無效者拒絕** | R45、R46 | `api-modelload`、`unit-storeopt` | 完成(2026-12-29;晚於 1.1.108);model 檔再 `require` 之其他檔不追蹤 |
-| **`save` 對文字欄之數字只於存成文字必相同之範圍判為內容相同;sqlite 之裸 `DECIMAL` 不限制小數位;未加密 sqlite 之 `opt.url` 不解析帳密段** | R38、R4、R36 | `unit-samestored`、`unit-cvfind`、`api-decimal`、`unit-urlcred` | 完成(2026-12-29;晚於 1.1.108) |
+| **model 檔存在而載入失敗者另有固定訊息;改寫後之內容於下次操作生效;`fdModels` 於建構時解析為絕對路徑;`genModelsByTabs` 之 `fd` 給了而無效者拒絕;model 已載入而建表失敗者為 `can not create table: <cl>`;`sqlite3` 為選用依賴** | R45、R46、R48 | `api-modelload`、`unit-storeopt`、`api-init` | 完成(2026-12-29;晚於 1.1.108);model 檔再 `require` 之其他檔不追蹤 |
+| **`save` 對文字欄之數字只於存成文字必相同之範圍判為內容相同;sqlite 與 postgres 之裸 `DECIMAL` 不限制小數位(postgres 為 2026-12-31;晚於 1.1.109);未加密 sqlite 之 `opt.url` 不解析帳密段** | R38、R4、R36 | `unit-samestored`、`unit-cvfind`、`api-decimal`、`unit-urlcred` | 完成(2026-12-29;晚於 1.1.108) |
 
 ### or1534:`insert` 之約束衝突、整批寫入、關閉失敗(2026-12-24;R32–R35;`src/WOrmReladb.mjs`、`src/genModelsByTabs.mjs`、`src/importModels.mjs`)
 
@@ -61,16 +64,19 @@
 
 ### 第 866 項:`'local'` 改經 wsemi `time2msTZ`(2026-12-04;R28;`src/cvFind.mjs`)
 
-- 現況:`parseNoTzLocal(s, zone)` 只以正規式取欄位並組 `'YYYY-MM-DDTHH:mm:ss.SSS'` 交 `time2msTZ`(先 `'reject'`,null 時比 `'earlier'`、`'compatible'`、`'later'`:「前二者相同且異於 `'later'`」即重疊取較早者,其餘拒收——含 `time2msTZ` 之 ±1 日候選前提不成立之合成時區,外審 neon F1);年 0000–0099 拒收與 UTC 年 1–9999 維持;主機時區名由 `hostTimeZone()`(`Intl.DateTimeFormat().resolvedOptions().timeZone`)於 `cvFind` 每次轉譯取一次(內部欄位 `hostZone`),取不到或為 `Etc/Unknown` 者拒收。依賴 `wsemi ^1.9.98`。匯出集合與簽章不變;`dist/` 已以 `toolg/gDistRollup.mjs` 重建。
+- 現況:`parseNoTzLocal(s, zone)` 只以正規式取欄位並組 `'YYYY-MM-DDTHH:mm:ss.SSS'` 交 `time2msTZ`(先 `'reject'`,null 者一律拒收,並比 `'earlier'`、`'compatible'`、`'later'` 以於訊息分辨重疊與不存在:「前二者相同且異於 `'later'`」即重疊——含 `time2msTZ` 之 ±1 日候選前提不成立之合成時區,外審 neon F1);年 0000–0099 拒收與 UTC 年 1–9999 維持;主機時區名由 `hostTimeZone()`(`Intl.DateTimeFormat().resolvedOptions().timeZone`)於 `cvFind` 每次轉譯取一次(內部欄位 `hostZone`),取不到或為 `Etc/Unknown` 者拒收。依賴 `wsemi ^1.9.98`。匯出集合與簽章不變;`dist/` 已以 `toolg/gDistRollup.mjs` 重建。
 - 行為改變(README〈Breaking changes: `ctx.dateNoTz: 'local'` converts with `wsemi` …〉、帳本〈破壞性變更紀錄(第 866 項)〉):①主機時區名不為 Intl 所收時 `'local'` 一律拒收(原把牆上時間當 UTC);②6 個時區之 9 處偏移轉換,舊版結果依同一行程先前之 `Date` 存取而變,新版恆為 tzdata 之答案。其餘 418 時區 639,080 組對拍 0 差。
 - 驗證(2026-12-04,`quiet-run --lock`):改前基準(HEAD 快照 + wsemi 1.9.98)全套 9995 passing / 1280 pending / 1 failing,該 1 案為快照無 `node_modules` 所致(`unit-diaglog` 讀 `./node_modules/wsemi/package.json`),非行為;修前紅 6 案(新增之守門、主機時區名來源、每次轉譯取一次、ctx 自帶內部欄位、合成雙轉換時區、`TZ=Foo/Bar`;5 時區空窗重疊案修前亦綠,行為不變);變異 13 個全數殺死;對拍工具對 9 個變異皆抓到,外審修正後重跑對拍同一 163 組;乾淨目錄安裝 `npm pack` 之包,掛解析守門(已證會觸發)實跑 `main`(dist)與深層匯入 `src/cvFind.mjs` 通過;全套見本檔最末〈最近一次驗證〉。
-- 主控 2026-12-29 裁定:①`'local'` 之年 0001–0099 維持拒收(R4④);②重疊時刻現依 R4⑥ 取較早者,下一輪改為拒收(有歧義之輸入一律拒收;自有套件無一使用 `'local'`,不影響既有呼叫端)。
+- 主控 2026-12-29 裁定:①`'local'` 之年 0001–0099 維持拒收(R4④);②重疊時刻拒收(有歧義之輸入一律拒收;自有套件無一使用 `'local'`,不影響既有呼叫端);2026-12-31 已改(R4⑥;晚於 1.1.109)。
 - 已知:`time2msTZ` 之 ±1 日候選前提不成立之時區(現行 tzdata 無此例),重疊可能被當唯一而取較晚者(已列回饋 wsemi)。
 
 - 較早之歷輪紀錄 14 段已移至 `sgud/state/state_rounds_20261221.md`(只搬移、未改寫;需要某輪之細節時以代號或日期 Grep 該檔,不必整份讀入).
 
 ## 最近一次驗證
 
+- 2026-12-31 系列共用檔之搬用與外審之修正(pr1924;R4、R28、R37、R39、R40、R43、R44;Node 26.15.1、sequelize 6.37.8、sqlite3 6.0.1、tedious 20.6.0、wsemi 1.9.132;SQL Server 2022 容器;晚於 1.1.109):`npm test` 全套 **13357 passing/0 failing/1280 pending**,於 `src`、`test` 定稿之後執行。
+- 2026-12-31 同輪併入之兩項(R45-4 建表失敗之訊息、R48 `sqlite3` 改為選配;晚於 1.1.109;w-package-tools 1.1.49):`npm test` 全套 **13361 passing/0 failing/1280 pending**,於 `src`、`test` 定稿之後執行。
+- 同輪之修前紅(改前 `src` 搭現行測試)13 檔 155 案。改動逐一改回 25 項,24 項有案轉紅,1 項為等價。變異檢查(改動行全數 372 項):殺 354,其餘 18 項中 11 項補案或以較完整之測試重跑後轉被殺,7 項等價。新舊對拍(sqlite,有效輸入,隨機操作 4,760 次)除有 setter 之 `BLOB` 欄其事件所帶位元組值之型別(R39)外 0 處不同;五支 sqlite 示範檔之輸出相同。十萬列之入口處理較改前快。
 - 2026-12-29 事件發送、快照、列之形狀、逐實例之開關、model 載入(kb1774;R41–R47;Node 26.15.1、sequelize 6.37.8、sqlite3 6.0.1、tedious 20.6.0、wsemi 1.9.129;SQL Server 2022 容器;晚於 1.1.108):`npm test` 全套 **13086 passing/0 failing/1280 pending**,於 `src`、`test` 定稿之後執行;開發依賴 `w-package-tools` 升至 1.1.47 並重建 `dist` 之後再跑一次,同為 13086 passing/0 failing/1280 pending。`toolg/gDistRollup.mjs` 補列 `util`,建置輸出沒有未解析之內建模組。
 - 同輪之修前紅:`api-evthandler` 25 案、`api-callsnap` 等 106 案。改動逐一改回 44 項,43 項有案轉紅,1 項為等價。新舊對拍(有效輸入,隨機操作 400 組)0 處不同;呼叫後立即改動傳入之資料且監聽函數隨機出錯者 300 組,結果不受影響(改前之程式 236 組不同)。改動行之變異檢查抽 200 項:殺死 196(其中 5 項補案後)、等價 3、無窮迴圈 1。
 - 2026-12-27 決定儲存位置之設定(ob1681 與修正輪 ob1681b;R40;Node 26.15.1、sequelize 6.37.8、sqlite3 6.0.1、wsemi 1.9.128;SQL Server 2022 容器):`npm test` 全套 12694 passing/0 failing/1280 pending,於 `src`、`test` 定稿之後執行。

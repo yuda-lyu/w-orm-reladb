@@ -129,8 +129,8 @@ describe('伺服器不協商加密時不得以明文登入(R21)', function() {
                         assertNoPlainLogin(s.seen, fn) //核心性質先判: 不得以明文送出登入封包
                         assert.ok('rej' in r, `${fn}應reject而非resolve: ${JSON.stringify(r)}`)
                         if (fn === 'createStorage') {
-                            //既有之固定訊息(連線錯誤於model同步時被轉成此訊息, 見CLAUDE.md除錯要點), 驅動錯誤碼只在診斷輸出
-                            assert.ok(/^can not import model: users/.test(String(r.rej)), String(r.rej))
+                            //固定訊息(連線錯誤於建表時被轉成此訊息, R45), 驅動錯誤碼只在診斷輸出
+                            assert.strictEqual(r.rej, 'can not create table: users')
                         }
                         else {
                             assert.strictEqual(codeOf(r.rej), 'EENCRYPT', `${fn}之錯誤應為驅動拒絕不加密之連線(EENCRYPT): ${String(r.rej && r.rej.message)}`)

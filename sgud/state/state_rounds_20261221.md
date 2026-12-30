@@ -58,7 +58,7 @@
 
 ### 第 209 項:連線於空檔被中斷(2026-10-31;R18)
 
-- 結論:**不屬實,不改 `src` 行為**。本套件不自建驅動連線(僅 `initSequelize` 之 `new Sequelize`),sequelize 6.37.1 於 mssql、mysql、mariadb、postgres 之 `connection-manager.js` 連線建立後即永久 `connection.on('error')`(並 `pool.destroy`)。真後端實測(空檔 `KILL`/`pg_terminate_backend`、交易閒置、語句進行中):mssql(SQL Server 2022,入庫)、postgres 17、mysql 8.4、mariadb 11(探測)皆驅動確發 `error` 事件(語句進行中之 mysql 除外)且監聽者 n=1、行程離開碼 0、其後操作成功;sqlite 讀碼 + 實測(純檔、帶密碼、`SQLITE_NOTADB`)無路徑,`close()` 失敗未能重現(讀碼推測)。細節與證據見 R18、`sgud/exp/experience.md`。
+- 結論:**不屬實,不改 `src` 行為**。本套件不自建驅動連線(僅 `initSequelize` 之 `new Sequelize`),sequelize 6.37.1 於 mssql、mysql、mariadb、postgres 之 `connection-manager.js` 連線建立後即永久 `connection.on('error')`(並 `pool.destroy`)。真後端實測(空檔 `KILL`/`pg_terminate_backend`、交易閒置、語句進行中):mssql(SQL Server 2022,入庫)、postgres 17、mysql 8.4、mariadb 11(探測)皆驅動確發 `error` 事件(語句進行中之 mysql 除外)且監聽者 n=1、行程離開碼 0、其後操作成功;sqlite 讀碼 + 實測(純檔、帶密碼、`SQLITE_NOTADB`)無路徑,`close()` 失敗未能重現(讀碼推測)。細節與證據見 R18、`sgud/exp/experience_20261109.md`。
 - 新增測試:`test/api-connerr.mjs`(5 案:R18-0 對照、R18-1 空檔、R18-2 交易閒置、R18-3 語句進行中、R18-4 負向對照〔移除連線監聽 → 崩潰〕;子行程情境 `test/tools/connErrScenario.mjs`;自 `api-mssql.test.mjs` 以其容器呼叫,`killSessions` 以 `host_process_id` 精準終止)、`test/unit-connerr.test.mjs`(6 案:四方言 connection-manager 之永久監聽盤點、sequelize 主版本 6、判定式負向對照)。變異(暫移除 sequelize mssql 之永久監聽):11 案 5 紅(R18-5 mssql、R18-6、R18-1、R18-2、R18-3),已還原並驗雜湊。
 - 已知缺口/待辦:①(已修,第 210 項,見 R19)sqlite storage 無法開啟時各函數永不 settle;②sequelize 於回滾失敗時之 `console.warn` 不經本出口(同 R17 已知限制③);③postgres/mysql/mariadb 之驅動非本套件依賴,其真後端測試不入庫(以 `unit-connerr` 之讀碼盤點為升級哨)。
 

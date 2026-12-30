@@ -8,7 +8,7 @@ import Sequelize from 'sequelize'
 import cvFind, { toFloating, genDateChecker } from '../src/cvFind.mjs'
 
 
-//日期之曆法判定改用wsemi之isday、istimems(第846項); 帶時區字串之時分秒範圍與無時區路徑一致(同項, R27); 規則見sgud/rule/rulebook.md之R4、R12、R14、R26、R27
+//日期之曆法判定改用wsemi之isday、istimems(第846項); 帶時區字串之時分秒範圍與無時區路徑一致(同項, R27); 規則見sgud/rule/之rulebook_date.md(R14、R26、R27)、rulebook_find_value.md(R4)、rulebook_write.md(R12)
 //  曆法邊界(閏年、跨月、跨年、年界)以本檔自寫之曆法預言機(格里曆閏年與days-from-civil)比對, 不經Date之建構
 //  依主機時區之行為以node子行程(env.TZ)驗, 子行程回報getTimezoneOffset以證時區確已生效(test/tools/dateTzRunner.mjs)
 
@@ -622,22 +622,24 @@ describe('日期之主機時區行為(node子行程env.TZ)', function() {
         })
     })
 
-    //第866項('local'改經wsemi之time2msTZ; R4②⑥): 主機時區下之空窗(不存在)拒收、重疊(出現兩次)取較早者, 兩端之邊界(空窗前1秒、空窗後首刻、重疊首刻與末秒、重疊後首刻)
-    //期望為各時區之tzdata事實(偏移見註), 依時區列出[字串, 送出之UTC時間或'ERR']; 無夏令之時區(Asia/Taipei)同一批字串皆唯一
+    //第866項、第1917項('local'經wsemi之time2msTZ; R4②⑥): 主機時區下之空窗(不存在)與重疊(出現兩次)皆拒收而訊息分得出何者, 兩端之邊界(空窗前1秒、空窗後首刻、重疊前1秒、重疊首刻與末秒、重疊後首刻)
+    //期望為各時區之tzdata事實(偏移見註), 依時區列出[字串, 送出之UTC時間或拒收之訊息]; 無夏令之時區(Asia/Taipei)同一批字串皆唯一
+    let NONE = 'invalid find: date-time does not exist in the host time zone at [find.d]'
+    let TWICE = 'invalid find: date-time occurs twice in the host time zone at [find.d]'
     let GAPS = {
         //EST -05:00 / EDT -04:00; 2026-03-08 02:00→03:00, 2026-11-01 02:00→01:00
         'America/New_York': {
             probes: [300, 240],
             rows: [
                 ['2026-03-08T01:59:59', u('2026-03-08 06:59:59')],
-                ['2026-03-08T02:00:00', 'ERR'],
-                ['2026-03-08T02:30:00', 'ERR'],
-                ['2026-03-08T02:59:59.999', 'ERR'],
+                ['2026-03-08T02:00:00', NONE],
+                ['2026-03-08T02:30:00', NONE],
+                ['2026-03-08T02:59:59.999', NONE],
                 ['2026-03-08T03:00:00', u('2026-03-08 07:00')],
                 ['2026-11-01T00:59:59', u('2026-11-01 04:59:59')],
-                ['2026-11-01T01:00:00', u('2026-11-01 05:00')], //重疊取EDT(較早)
-                ['2026-11-01T01:30:00', u('2026-11-01 05:30')],
-                ['2026-11-01T01:59:59', u('2026-11-01 05:59:59')],
+                ['2026-11-01T01:00:00', TWICE],
+                ['2026-11-01T01:30:00', TWICE],
+                ['2026-11-01T01:59:59.999', TWICE],
                 ['2026-11-01T02:00:00', u('2026-11-01 07:00')],
             ],
         },
@@ -646,14 +648,15 @@ describe('日期之主機時區行為(node子行程env.TZ)', function() {
             probes: [0, -60],
             rows: [
                 ['2026-03-29T00:59:59', u('2026-03-29 00:59:59')],
-                ['2026-03-29T01:00:00', 'ERR'],
-                ['2026-03-29 01:30', 'ERR'],
+                ['2026-03-29T01:00:00', NONE],
+                ['2026-03-29 01:30', NONE],
                 ['2026-03-29T02:00:00', u('2026-03-29 01:00')],
                 ['2026-10-25T00:59:59', u('2026-10-24 23:59:59')],
-                ['2026-10-25T01:00:00', u('2026-10-25 00:00')], //重疊取BST(較早)
-                ['2026-10-25T01:30:00.5', '2026-10-25 00:30:00.500 +00:00'],
-                ['2026-10-25T01:59:59', u('2026-10-25 00:59:59')],
+                ['2026-10-25T01:00:00', TWICE],
+                ['2026-10-25 01:30', TWICE],
+                ['2026-10-25T01:59:59', TWICE],
                 ['2026-10-25T02:00:00', u('2026-10-25 02:00')],
+                ['2026-10-25T03:30:00.5', '2026-10-25 03:30:00.500 +00:00'],
             ],
         },
         //+10:30 / 夏令+11:00(半小時); 2026-10-04 02:00→02:30, 2026-04-05 02:00→01:30
@@ -661,12 +664,12 @@ describe('日期之主機時區行為(node子行程env.TZ)', function() {
             probes: [-660, -630],
             rows: [
                 ['2026-10-04T01:59:59', u('2026-10-03 15:29:59')],
-                ['2026-10-04T02:00:00', 'ERR'],
-                ['2026-10-04T02:15:00', 'ERR'],
+                ['2026-10-04T02:00:00', NONE],
+                ['2026-10-04T02:15:00', NONE],
                 ['2026-10-04T02:30:00', u('2026-10-03 15:30')],
                 ['2026-04-05T01:29:59', u('2026-04-04 14:29:59')],
-                ['2026-04-05T01:30:00', u('2026-04-04 14:30')], //重疊取+11:00(較早)
-                ['2026-04-05T01:45:00', u('2026-04-04 14:45')],
+                ['2026-04-05T01:30:00', TWICE],
+                ['2026-04-05T01:59:59', TWICE],
                 ['2026-04-05T02:00:00', u('2026-04-04 15:30')],
             ],
         },
@@ -675,8 +678,8 @@ describe('日期之主機時區行為(node子行程env.TZ)', function() {
             probes: [-780, -780],
             rows: [
                 ['2011-12-29T23:59:59', u('2011-12-30 09:59:59')],
-                ['2011-12-30T00:00:00', 'ERR'],
-                ['2011-12-30T23:59:59', 'ERR'],
+                ['2011-12-30T00:00:00', NONE],
+                ['2011-12-30T23:59:59', NONE],
                 ['2011-12-31T00:00:00', u('2011-12-30 10:00')],
             ],
         },
@@ -696,14 +699,17 @@ describe('日期之主機時區行為(node子行程env.TZ)', function() {
 
     Object.keys(GAPS).forEach((tz) => {
 
-        it(`${tz}: 時區已生效; 'local'之空窗拒收、重疊取較早者、邊界(第866項, R4②⑥)`, function() {
+        it(`${tz}: 時區已生效; 'local'之空窗與重疊皆拒收而訊息相異、邊界; 未給dateNoTz與'floating'者不看主機時區(第866、1917項, R4②⑥)`, function() {
             let { probes, rows } = GAPS[tz]
-            let r = run(tz, rows.map(([s]) => ['local', s]), [Date.UTC(2026, 0, 15), Date.UTC(2026, 6, 15)])
+            let kinds = ['localWhy', 'date', 'floatCond', 'floating']
+            let r = run(tz, kinds.flatMap((kind) => rows.map(([s]) => [kind, s])), [Date.UTC(2026, 0, 15), Date.UTC(2026, 6, 15)])
             assert.deepStrictEqual(r.offsets, probes, '時區未生效')
             assert.strictEqual(r.zone, tz, '子行程之主機時區名')
-            rows.forEach(([s, want], k) => {
-                assert.strictEqual(r.results[k], want, `local ${s}`)
-            })
+            let [local, date, floatCond, floating] = kinds.map((_, i) => r.results.slice(i * rows.length, (i + 1) * rows.length))
+            assert.deepStrictEqual(local, rows.map(([, want]) => want))
+            assert.deepStrictEqual(date, rows.map(() => 'ERR'), '未給dateNoTz者一律拒收無時區之字串')
+            assert.deepStrictEqual(floatCond, floating.map((s) => `${s.replace('T', ' ').replace('Z', '')} +00:00`))
+            assert.deepStrictEqual(floating, rows.map(([s]) => new Date(`${s.replace(' ', 'T')}Z`).toISOString()))
         })
 
     })

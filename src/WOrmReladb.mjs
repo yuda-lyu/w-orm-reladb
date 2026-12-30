@@ -46,11 +46,12 @@ import mergeOptLog from './mergeOptLog.mjs'
 import getPragmaKeySql from './getPragmaKeySql.mjs'
 import isSameStored from './isSameStored.mjs'
 import hasRows, { isRow } from './hasRows.mjs'
-import copyRows, { cloneRow, chkRows } from './copyRows.mjs'
-import cvBytes, { isBytes, isNoBytesCol } from './cvBytes.mjs'
-import fixWriteSql, { WRITE, BytesErr } from './fixWriteSql.mjs'
+import copyRows, { chkRows } from './copyRows.mjs'
+import cvBytes, { isBlobAt, isBytes, isNoBytesCol, toStored } from './cvBytes.mjs'
+import fixWriteSql, { WRITE, BytesErr, keepBlobDefaults } from './fixWriteSql.mjs'
 import { ownErr, isOwnErr } from './ownErr.mjs'
 import { chkOpt, getLoc } from './chkStoreOpt.mjs'
+import chkFileName from './chkFileName.mjs'
 import cvFind, { getColKind, getColScale, normPk, chkWf, isOwnPk, chkFindShape, genDateChecker } from './cvFind.mjs'
 
 
@@ -133,10 +134,6 @@ let pickLoc = (optIn, k) => pickOpt(optIn, k, (v) => chkReadable(v) === '')
 let noPath = () => null
 
 
-//chkFileName, 檢核storage之最末段(sqlite之檔名)不以半形空白結尾(R40): Windows去除之而與另一名稱為同一檔; 資料夾之名稱不去除, 故只檢最末段. 依Windows之規則取最末段, 不隨平台改變
-let chkFileName = (v) => (path.win32.resolve('c:/', v).endsWith(' ') ? 'must not end with a space' : null)
-
-
 //getStorage, 由已讀得之值v取sqlite之檔案位置(R40), 未給者為'./worm.db'; file:開頭者不檢路徑(維持原處置)
 let getStorage = (v) => {
     let def = './worm.db'
@@ -199,7 +196,7 @@ let fixEmptyBinary = (options, query) => {
  * 注意: sqlite之opt.storage含NUL字元、或恰為':memory:'者，建構時即拋出invalid opt.storage: <原因>(不回顯值；第213項, R20)：sqlite3於NUL截斷檔名，不同名稱(如a\0b、a\0c)會指向同一檔；
  * opt.storage經path.resolve，故':memory:'不是記憶體資料庫(POSIX為cwd下名為:memory:之檔案，win32為非法路徑)，且各函數每次初始化與關閉，記憶體資料庫無法跨呼叫保留，故不支援。僅sqlite檢查，其他方言不使用opt.storage
  *
- * 注意: sqlite之opt.storage無法開啟(SQLITE_CANTOPEN: 路徑為資料夾、檔名超長、無權限、路徑非法等)時，需連線之各函數(select、selectByPk、insert、insertBulk、save、del、delAll、createStorage、genTransaction與init回傳之close)以既有失敗通道回報(reject；createStorage為can not import model訊息)，不會永不settle(第210項, R19)：
+ * 注意: sqlite之opt.storage無法開啟(SQLITE_CANTOPEN: 路徑為資料夾、檔名超長、無權限、路徑非法等)時，需連線之各函數(select、selectByPk、insert、insertBulk、save、del、delAll、createStorage、genTransaction與init回傳之close)以既有失敗通道回報(reject；createStorage為can not create table訊息)，不會永不settle(第210項, R19)：
  * sequelize 6把開啟失敗之Database留在連線表，其close()永不回呼，本套件於關閉前先移除未開啟(Database.open嚴格為false)者(dropUnopenedConn)。reject之訊息不帶連線憑證。
  *
  * 注意: 主鍵[給了而非字串或有限數字](第557項, R22): insert、insertBulk、save對主鍵之[未帶]只有undefined、null、空字串(含鍵不存在)，opt.autoGenPk為true時自動產生、為false時整批reject(invalid data[索引].主鍵欄, autoGenPk is false)；
@@ -261,7 +258,7 @@ function WOrmReladb(opt = {}) {
     let ss
     let u
 
-    //sqOpens, 經init()交給呼叫端而尚未關閉之sequelize實例, 依取得之先後; 只供genTransaction取用與認不出之實例之判定(見procClosed)
+    //sqOpens, 經init()初始化成功而尚未關閉之sequelize實例, 依初始化完成之先後, 進行中與失敗者(含回傳err者)不列入(R43); 只供genTransaction取用與認不出之實例之判定(見procClosed)
     let sqOpens = new Set()
 
 
@@ -540,8 +537,8 @@ function WOrmReladb(opt = {}) {
 
 
     /**
-     * 將寫入時所得之位元組值不可存入之錯誤換為本套件之固定詞彙(R39)，其他錯誤原樣回傳
-     * 註: 此類錯誤有二: 產生寫入語句時所拋之BytesErr；以及sequelize驗證字串類欄時對Buffer以外之位元組值所拋者，其所稱之型別(陣列或物件)不是所給者，故一併換掉
+     * 將寫入時所得之位元組值或Blob不可存入之錯誤換為本套件之固定詞彙(R39)，其他錯誤原樣回傳
+     * 註: 此類錯誤有二: 產生寫入語句時所拋之BytesErr；以及sequelize驗證字串類欄時對Blob與Buffer以外之位元組值所拋者，其所稱之型別(陣列或物件)不是所給者，故一併換掉
      * 註: 驗證錯誤須屬本model，不含由hook寫入他model而拋出者；多列新增而由beforeBulkCreate開啟驗證者(options.validate)，sequelize將各列之驗證錯誤併為一個聚合錯誤，取索引最小之列
      *
      * @ignore
@@ -552,29 +549,36 @@ function WOrmReladb(opt = {}) {
      */
     function cvBytesErr(md, err, getInd) {
 
-        //toItem, 取一個錯誤內之欄名、值、主鍵值與位置, 不屬此類錯誤者為undefined
+        //whatOf, 驗證錯誤所指之值不可存入其欄者之名稱, 其餘為null
+        let whatOf = (e) => {
+            let tp = get(md, ['rawAttributes', get(e, 'path'), 'type'])
+            let v = get(e, 'value')
+            return isBlobAt(v, tp) ? 'a Blob' : isBytes(v) && isNoBytesCol(tp) ? 'bytes' : null
+        }
+
+        //toItem, 取一個錯誤內之欄名、值、值之名稱、主鍵值與位置, 不屬此類錯誤者為undefined
         let toItem = (err) => {
             if (isErrOf(err, BytesErr)) {
-                return { col: err.col, value: err.value, pk: err.row[get(md, ['rawAttributes', opt.pk, 'field'])], ind: err.ind } //row之鍵為資料庫欄名
+                return { col: err.col, value: err.value, what: err.what, pk: err.row[get(md, ['rawAttributes', opt.pk, 'field'])], ind: err.ind } //row之鍵為資料庫欄名
             }
             let e = isErrOf(err, Sequelize.ValidationError) && isarr(err.errors)
-                ? err.errors.find((e) => isBytes(get(e, 'value')) && isErrOf(get(e, 'instance'), md) && isNoBytesCol(get(md, ['rawAttributes', e.path, 'type'])))
+                ? err.errors.find((e) => whatOf(e) !== null && isErrOf(get(e, 'instance'), md))
                 : undefined
-            return e && { col: e.path, value: e.value, pk: e.instance.dataValues[opt.pk] }
+            return e && { col: e.path, value: e.value, what: whatOf(e), pk: e.instance.dataValues[opt.pk] }
         }
 
         let errs = isErrOf(err, Sequelize.AggregateError) ? map(err.errors, 'errors') : [err]
         let [r] = errs.map(toItem)
             .filter((it) => it !== undefined)
-            .map((it) => ({ col: it.col, ind: getInd(it) }))
+            .map((it) => ({ ...it, ind: getInd(it) }))
             .sort((a, b) => a.ind - b.ind)
-        return r === undefined ? err : ownErr(`invalid data: bytes can not be stored at [data[${r.ind}].${r.col}]`)
+        return r === undefined ? err : ownErr(`invalid data: ${r.what} can not be stored at [data[${r.ind}].${r.col}]`)
     }
 
 
     /**
-     * 取寫入途中所發事件(save、del之逐筆事件)之數據，為獨立之複本，含位元組值之內容
-     * 註: 事件發出時同批其後各筆尚未寫入，訂閱函數改動所得之數據(如將Buffer清零)不得影響存入之內容；全部寫入後所發者不須複製
+     * 取寫入途中所發事件(save、del之逐筆事件)之數據，為獨立之複本，含位元組值之內容，並同樣遮蔽原型上之存取器(R44)
+     * 註: 事件發出時同批其後各筆尚未寫入，訂閱函數改動所得之數據(如將Buffer清零)不得影響存入之內容，故不直接交出待寫入之列；全部寫入後所發者不須複製
      * 註: 無訂閱者時不複製；複製時拋錯者(巢狀過深)給null，同不可讀之數據(R23)，不得使同批其後各筆不寫入
      *
      * @ignore
@@ -584,7 +588,7 @@ function WOrmReladb(opt = {}) {
      */
     function evRow(ev, v) {
         try {
-            return ee.listenerCount(ev) > 0 ? [cloneRow(v)] : [v]
+            return ee.listenerCount(ev) > 0 ? copyRows([v], opt.pk) : [v]
         }
         catch (err) {
             return null
@@ -1398,8 +1402,8 @@ function WOrmReladb(opt = {}) {
 
 
     /**
-     * 將各筆數據之二進位欄之位元組值換為Buffer, 並檢核有無會存入資料庫之Blob, 與由所給之值即可確定不可存入文字、數值、日期、布林欄之位元組值(R39, 見cvBytes.mjs);
-     * 其餘欄有setter或model有hook者, 於產生寫入語句時判定(見fixWriteSql.mjs)
+     * 將各筆數據之二進位欄之位元組值換為Buffer, 並檢核有無由所給之值即可確定不可存入之Blob與位元組值(R39, 見cvBytes.mjs);
+     * 其餘(欄有setter, 或由hook、預設值所設者)於產生寫入語句時判定與轉換(見fixWriteSql.mjs)
      * 註: 須於normPks之後、任何寫入之前對全部筆數一次完成; 先於chkDates, 令DATE欄之Blob與位元組值亦依本規則處置
      * 註: 給bads者(save)有此類值之筆記入bads為該筆失敗, 未給者整批拋出; 訊息只含筆數索引與欄名, 不回顯值
      *
@@ -1569,9 +1573,6 @@ function WOrmReladb(opt = {}) {
         //init之reject與各函數之整批reject皆源於此, 由各函數之outErr再經diag.err時已無憑證而回原物件
         try {
             sq = new Sequelize(opt.db, username, password, optSeq)
-            if (isOut) {
-                sqOpens.add(sq)
-            }
             fixWriteSql(sq, dialect)
             if (dialect === 'mssql') {
                 sq.addHook('beforeQuery', fixEmptyBinary)
@@ -1582,17 +1583,24 @@ function WOrmReladb(opt = {}) {
             }
 
             //importModels, model完全沒有主鍵設定時以opt.pk欄為主鍵(只於記憶體內補上), 否則sequelize無法匯入(有id欄)或自行加上資料表所無之id欄(無id欄); 其錯誤只進診斷輸出之細節, 對外為本套件之固定訊息err
-            let isLoadErr = false
+            let at = null //失敗之處: load為model檔存在而載入失敗, sync為model已載入而建表失敗, 其餘為null
             let onLoadErr = () => {
-                isLoadErr = true
+                at = 'load'
             }
-            let r = await pm2resolve(importModels)(opt.fdModels, sq, opt.cl, { sync, type: opt.modelType, pk: opt.pk, onLoadErr })
+            let onSyncErr = () => {
+                at = 'sync'
+            }
+            let r = await pm2resolve(importModels)(opt.fdModels, sq, opt.cl, { sync, type: opt.modelType, pk: opt.pk, onLoadErr, onSyncErr })
 
-            //check, model檔存在而載入失敗者另有訊息(R45): 檔案已有, 不應叫使用端去產生
-            if (r.state === 'error') {
+            //check, model檔存在而載入失敗者, 與model已載入而建表失敗者, 各有訊息(R45): 檔案已有, 不應叫使用端去產生
+            if (r.state === 'error' && at === 'sync') {
+                diag('can not create table', { cl: opt.cl, ...diag.brief(r.msg) }, () => r)
+                err = `can not create table: ${opt.cl}`
+            }
+            else if (r.state === 'error') {
                 diag('can not import model', { cl: opt.cl, ...diag.brief(r.msg) }, () => r)
                 let file = `${opt.cl}.${opt.modelType}`
-                err = `can not import model: ${opt.cl}, ${isLoadErr ? `failed to load ${file}` : `need to use genModelsByDB, genModelsByTabs or create ${file}`}`
+                err = `can not import model: ${opt.cl}, ${at === 'load' ? `failed to load ${file}` : `need to use genModelsByDB, genModelsByTabs or create ${file}`}`
             }
 
             //mds
@@ -1602,6 +1610,7 @@ function WOrmReladb(opt = {}) {
             if (err === null) {
                 for (let md of Object.values(mds)) {
                     md.options.whereMergeStrategy = 'and'
+                    keepBlobDefaults(md)
                 }
             }
 
@@ -1610,7 +1619,6 @@ function WOrmReladb(opt = {}) {
 
             //check, 建構失敗者無新實例; 其餘只關閉sq, 加密設定失敗時其連線已開啟, 不關閉則檔案被占用
             if (sq !== null) {
-                sqOpens.delete(sq)
                 try {
                     await closeSq(sq)
                 }
@@ -1621,6 +1629,11 @@ function WOrmReladb(opt = {}) {
             }
 
             throw diag.err(errSeq)
+        }
+
+        //sqOpens, 至此才為可用之實例
+        if (isOut && err === null) {
+            sqOpens.add(sq)
         }
 
         return { mds, err, close: genClose(sq) }
@@ -1717,7 +1730,7 @@ function WOrmReladb(opt = {}) {
     /**
      * 產生交易transaction狀態物件，當使用transaction時資料庫會上鎖，只能供調用的連線操作處理
      *
-     * 註: 開於最近一次init()所得而尚未關閉之實例(R43)，須與該實例一併傳入各函數；沒有此種實例者reject(invalid sequelize)
+     * 註: 開於最近一次初始化成功而尚未關閉之init()實例(R43)，須與該實例一併傳入各函數；初始化進行中與失敗者(含回傳err者)不計，沒有此種實例者reject(invalid sequelize)
      *
      * @memberOf WOrmReladb
      * @returns {Promise} 回傳Promise，resolve回傳交易transaction物件，reject回傳錯誤訊息
@@ -1746,7 +1759,7 @@ function WOrmReladb(opt = {}) {
     /**
      * 查詢數據
      *
-     * 使用須知(條件find為系列白名單, 規則同delAll, 見CLAUDE_rulebook.md之R11):
+     * 使用須知(條件find為系列白名單, 規則同delAll, 見sgud/rule/rulebook_find.md之R11):
      * 1. 不給條件即查詢全部數據: find未給、為undefined或為{}時回傳全部數據; 給了條件才是部分查詢。
      * 2. 傳了值卻不是條件物件(null、陣列含[]與[{...}]、字串、數值、布林、函數、Date、RegExp、Map、Set、類別實例等)
      *    一律整批reject, 不視為{}。
@@ -2069,7 +2082,7 @@ function WOrmReladb(opt = {}) {
      * 註: 值為undefined之欄視為未給(R38)：不寫入亦不呼叫該欄之setter，由資料表之預設值決定，沒有預設值者為NULL；null則存為NULL。JSON欄內層之undefined依JSON序列化：物件之鍵不存，陣列之元素存為null
      * 註: BLOB欄可收位元組之各種形式(R39)：Buffer、型別陣列、DataView、ArrayBuffer、SharedArrayBuffer，存入其所指範圍之位元組，讀回為Buffer；該欄有setter者，setter收到所給之值；給null者存為NULL，字串存其UTF-8位元組，數字陣列每個數字一個位元組。STRING.BINARY欄之位元組值與數字陣列同此；將字串換為UTF-8位元組者只有BLOB欄，其餘二進位欄(STRING.BINARY、CHAR.BINARY、以字串所寫之型別)請給Buffer。JSON欄內層之位元組值依JSON.stringify之結果存入
      * 註: 文字、數值、日期、布林欄不可存入位元組值(R39)：整批reject且不寫入任何一筆，訊息為invalid data: bytes can not be stored at [data[索引].欄名]，須先自行轉為文字(如buf.toString('utf8')或buf.toString('base64'))；以setter與hook執行後實際存入之值判定(DATE、DATEONLY欄與無setter之BOOLEAN欄以所給之值；BOOLEAN欄只有內容為單一位元組0或1之Buffer存為布林)，VIRTUAL欄、非model之鍵、由setter或hook轉為文字者不在此限
-     * 註: Blob(含File)之內容只能以非同步讀取，不可存入任何欄位(R39)：整批reject且不寫入任何一筆，訊息為invalid data: a Blob can not be stored at [data[索引].欄名]；VIRTUAL欄、非model之鍵、由setter轉為他值者不在此限
+     * 註: Blob(含File)之內容只能以非同步讀取，不可存入任何欄位(R39)：整批reject且不寫入任何一筆，訊息為invalid data: a Blob can not be stored at [data[索引].欄名]；以實際存入之值判定，故由setter、hook、預設值設入者同；VIRTUAL欄、非model之鍵、由setter轉為他值者、JSON欄而自帶toJSON函數者不在此限
      *
      * @memberOf WOrmReladb
      * @param {Object|Array} data 輸入數據物件或陣列
@@ -2526,8 +2539,8 @@ function WOrmReladb(opt = {}) {
             return union(keys(vt), ins.changed() || []).every((k) => {
 
                 //check, setter未設值者、非實體欄(VIRTUAL)者與主鍵皆不寫入
-                let x = ins.dataValues[k]
                 let tp = get(attrs, [k, 'type'])
+                let x = toStored(ins.dataValues[k], tp) //有setter之二進位欄, 所設入之位元組值於寫入時才換為Buffer(R39)
                 if (k === opt.pk || x === undefined || get(tp, 'key') === 'VIRTUAL') {
                     return true
                 }
@@ -2994,8 +3007,8 @@ function WOrmReladb(opt = {}) {
                 //rest
                 let rest = null
 
-                //check, 主鍵字串不合格之筆為該筆失敗: 不送查詢, 同批其他筆照常; 不是物件之元素沒有主鍵, 由其後處置
-                if (bads[k] !== null && isRow(v)) {
+                //check, 主鍵字串不合格之筆為該筆失敗: 不送查詢, 同批其他筆照常
+                if (bads[k] !== null) {
                     rest = {
                         n: 0,
                         nDeleted: 0,

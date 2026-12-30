@@ -10,7 +10,7 @@ import wo from '../src/WOrmReladb.mjs'
 //  R42-1 find、selectByPk之主鍵、option於呼叫當下取快照: 呼叫後改值、刪鍵、加鍵、對$in之陣列加元素、改動Date, 皆不影響本次操作, 不論佇列是否忙碌
 //  R42-2 option只複製第一層: instance、transaction為原參考; 條件不合法、選項不可讀者之通道、訊息與次序不變
 //  R43-1 每次init()、createStorage()、各函數自行初始化者各自持有自己之實例: 關閉其一不影響其他; close可重複呼叫
-//  R43-2 [實例已關閉]逐實例判定; genTransaction取最近一次init()而仍開啟者
+//  R43-2 [實例已關閉]逐實例判定; genTransaction取最近一次初始化成功而仍開啟者, 進行中與失敗者不計
 //  R43-3 createStorage於useStable時與其他函數同一佇列, 並行者皆正常完成, 結束後沒有開啟中之連線
 //  R44-1 檢核只看自有可列舉之欄位: 原型上之存取器被呼叫0次, 檢核所見即寫入之值
 //  R44-2 批次中有不是物件之元素者整批reject: invalid data[<索引>]: must be an object, error事件恰一次, 與autoGenPk無關, 未寫入; del維持逐筆ok為0
@@ -85,6 +85,8 @@ export function defineCallSnapSuites(label, getOpt) {
                 'b: { type: DataTypes.BLOB, allowNull: true }',
                 ...(isSqlite ? ['j: { type: DataTypes.JSON, allowNull: true }'] : []),
             ]), 'utf8')
+            //csload: 匯入時執行測試所給之函數, 供於初始化進行中觀察, 或令其失敗
+            fs.writeFileSync(path.join(fd, 'csload.js'), genModel('csload', ['name: { type: DataTypes.STRING, allowNull: true }']).replace('{\n    return ', '{\n    let r = globalThis.__csOnLoad && globalThis.__csOnLoad()\n    if (r !== undefined && r !== null) {\n        return r\n    }\n    return '), 'utf8')
             adm = mk()
             await adm.createStorage()
             let instance = await adm.init()
@@ -345,6 +347,105 @@ export function defineCallSnapSuites(label, getOpt) {
                 assert.deepEqual(await settle(w.genTransaction()), { err: 'invalid sequelize' })
             })
 
+            //withLoad, 初始化時執行onLoad; 結束後還原
+            let withLoad = async (onLoad, fn) => {
+                globalThis.__csOnLoad = onLoad
+                try {
+                    return await fn()
+                }
+                finally {
+                    delete globalThis.__csOnLoad
+                }
+            }
+            //ownerOf, genTransaction所得之交易屬於哪一個實例; 結束該交易
+            let ownerOf = async (pmTrans, insts) => {
+                let r = await settle(pmTrans)
+                if (r.err !== undefined) {
+                    return r.err
+                }
+                let k = insts.findIndex((v) => v.mds.csload.sequelize === r.v.sequelize)
+                await r.v.rollback()
+                return k
+            }
+            //FAILS, 初始化失敗之各種情形: 匯入時拋錯(init不拋錯而回傳之實例沒有model, 或reject), 與匯入後整理時拋錯
+            let FAILS = {
+                'model檔拋錯': () => {
+                    throw new Error('load threw')
+                },
+                'model檔所回傳者不是model': () => 5,
+            }
+
+            it('genTransaction於另一次init進行中: 屬於已就緒者; 沒有已就緒者時為invalid sequelize; 完成後屬於後者', async function() {
+                //R43-2
+                let w = mk({ cl: 'csload' })
+                for (let hasFirst of [true, false]) {
+                    let i1 = hasFirst ? await w.init() : null
+                    let pmTrans = null
+                    let i2 = await withLoad(() => {
+                        pmTrans = w.genTransaction()
+                    }, () => w.init())
+                    let insts = [i1, i2].filter((v) => v !== null)
+                    try {
+                        assert.equal(await ownerOf(pmTrans, insts), hasFirst ? 0 : 'invalid sequelize')
+                        assert.equal(await ownerOf(w.genTransaction(), insts), insts.length - 1)
+                    }
+                    finally {
+                        await Promise.all(insts.map((v) => v.close()))
+                    }
+                }
+            })
+
+            for (let [t, onLoad] of Object.entries(FAILS)) {
+                it(`genTransaction於後一次init失敗(${t})之後: 屬於先前已就緒者; 全部失敗者為invalid sequelize`, async function() {
+                    //R43-2
+                    let w = mk({ cl: 'csload' })
+                    let fail = () => withLoad(onLoad, () => settle(w.init()))
+                    let r0 = await fail()
+                    assert.ok(r0.err !== undefined || !r0.v?.mds?.csload, '前提: 初始化失敗')
+                    await fail()
+                    assert.equal(await ownerOf(w.genTransaction(), []), 'invalid sequelize')
+                    let i1 = await w.init()
+                    try {
+                        await fail()
+                        assert.equal(await ownerOf(w.genTransaction(), [i1]), 0)
+                        await Promise.all([fail(), fail()])
+                        assert.equal(await ownerOf(w.genTransaction(), [i1]), 0)
+                    }
+                    finally {
+                        await i1.close()
+                    }
+                    assert.equal(await ownerOf(w.genTransaction(), []), 'invalid sequelize')
+                })
+            }
+
+            it('兩次init同時進行: 皆就緒後屬於後完成者, 其關閉後屬於另一者; 其一失敗者屬於成功者', async function() {
+                //R43-2
+                let w = mk({ cl: 'csload' })
+                let order = []
+                let insts = await Promise.all([0, 1].map((k) => w.init().then((v) => {
+                    order.push(k)
+                    return v
+                })))
+                assert.equal(await ownerOf(w.genTransaction(), insts), order[1])
+                await insts[order[1]].close()
+                assert.equal(await ownerOf(w.genTransaction(), insts), order[0])
+                await insts[order[0]].close()
+                assert.equal(await ownerOf(w.genTransaction(), insts), 'invalid sequelize')
+
+                let n = 0
+                let rs = await withLoad(() => {
+                    n++
+                    if (n === 1) {
+                        throw new Error('load threw')
+                    }
+                }, () => Promise.all([settle(w.init()), settle(w.init())]))
+                let oks = rs.map((r) => r.v).filter((v) => v?.mds?.csload)
+                assert.equal(oks.length, 1, '前提: 恰一次成功')
+                assert.equal(await ownerOf(w.genTransaction(), oks), 0)
+                await oks[0].close()
+                assert.equal(await ownerOf(w.genTransaction(), oks), 'invalid sequelize')
+            })
+
             it('同一資料庫另一物件所取得之實例: 已關閉者為已關閉, 仍開啟者可用', async function() {
                 //R43-2: 依實例判定, 不看由哪一個物件取得
                 let w = mk()
@@ -581,7 +682,20 @@ export function defineCallSnapSuites(label, getOpt) {
 
         describe('批次之形狀(R44-2、R44-3)', function() {
 
-            let BADS = { 'null': null, undefined, '數字': 5, '字串': 'abc', '布林': true, '陣列': [1], '空陣列': [], '函數': () => {} }
+            let withId = (v) => Object.assign(v, { id: 'b' })
+            let BADS = {
+                'null': null,
+                undefined,
+                '數字': 5,
+                '字串': 'abc',
+                '布林': true,
+                '陣列': [1],
+                '空陣列': [],
+                '函數': () => {},
+                '帶主鍵之Date': withId(new Date(0)),
+                '帶主鍵之Blob': withId(new Blob(['a'])),
+                '帶主鍵之URL': withId(new URL('http://a')),
+            }
             for (let fn of ['insert', 'insertBulk', 'save']) {
                 for (let autoGenPk of [true, false]) {
                     for (let [t, v] of Object.entries(BADS)) {
@@ -643,6 +757,25 @@ export function defineCallSnapSuites(label, getOpt) {
                 assert.deepEqual(await ids(), ['b'])
             })
 
+            it('del: 不是一列之元素, 其主鍵名屬性不被讀取: 讀取即拋錯者與內建型別之物件亦只為該筆ok為0', async function() {
+                let hit = 0
+                let give = (o) => Object.defineProperty(o, 'id', {
+                    enumerable: true,
+                    get() {
+                        hit++
+                        throw new Error('read threw')
+                    },
+                })
+                let mkVs = () => [new Error('x'), () => {}, new Map(), [1], new Blob(['a']), new Date(0)]
+                for (let vs of [mkVs().map(give), mkVs().map(withId)]) {
+                    await seed([{ id: 'a' }, { id: 'b' }])
+                    let w = await use()
+                    let r = await settle(w.del([{ id: 'a' }, ...vs], w.cs))
+                    assert.deepEqual(r.v?.map((v) => [v.nDeleted, v.ok, v.err]), [[1, 1, undefined], ...vs.map((_, k) => [0, 0, `invalid data[${k + 1}].id`])], r.err)
+                    assert.deepEqual([await ids(), hit], [['b'], 0])
+                }
+            })
+
             it('del: 自訂標籤為Array之單一物件為一列', async function() {
                 await seed([{ id: 'a' }, { id: 'b' }])
                 let w = await use()
@@ -654,6 +787,83 @@ export function defineCallSnapSuites(label, getOpt) {
 
 
         describe('數據之複製(R39、R44)', function() {
+
+            for (let fn of ['insert', 'insertBulk', 'save', 'del']) {
+                it(`${fn}, 成功與失敗: 各事件所帶之列, 其原型上之存取器皆被遮蔽而被呼叫0次, 含有位元組值、JSON欄與巢狀物件者; 訂閱函數改動所得之列不影響同批其後各筆`, async function() {
+                    //R44-1、R41-5
+                    let hit = { n: 0 }
+                    let flip = {
+                        enumerable: true,
+                        get() {
+                            hit.n++
+                            return 'FLIP'
+                        },
+                    }
+                    let mkRow = (own) => {
+                        let o = Object.assign(Object.create(Object.create(Object.prototype, { flip, toJSON: { ...flip, enumerable: false } })), { p: 1 })
+                        return Object.assign(Object.create(Object.create(Object.prototype, { flip, toJSON: { ...flip, enumerable: false } })), own, isSqlite ? { j: o } : { x: o })
+                    }
+                    for (let mkB of [() => undefined, () => new Uint8Array([1, 2]), () => new Uint8Array([1, 2]).buffer]) {
+                        for (let isBad of [false, true]) {
+                            let [a, b] = [newId(), newId()]
+                            await seed(fn === 'del' ? [{ id: a }, { id: b }] : [{ id: a, name: 'old' }].slice(fn === 'save' ? 0 : 1))
+                            let w = mk()
+                            let got = []
+                            for (let ev of ['change', 'error']) {
+                                w.on(ev, (mode, data) => {
+                                    for (let v of data) {
+                                        let o = v.j || v.x
+                                        got.push([ev, v.flip, v.toJSON, o.flip, o.toJSON, JSON.parse(JSON.stringify(v)).id, Object.keys(v).includes('flip')])
+                                        v.name = 'changed'
+                                    }
+                                })
+                            }
+                            //失敗者: 第一筆含不可存入之字串(寫入類), 或主鍵不合(del)
+                            let bad = fn === 'del' ? { id: '' } : { id: a, name: 'bad\ud800' }
+                            let rows = [mkRow({ ...(isBad ? bad : { id: a, name: 'n1' }), b: mkB() }), mkRow({ id: b, name: 'n2', b: mkB() })]
+                            let r = await settle(w[fn](rows, cs))
+                            assert.ok(got.length > 0 && got.some((v) => v[0] === (isBad ? 'error' : 'change')), JSON.stringify(got))
+                            assert.ok(got.every((v) => v.slice(1, 5).every((x) => x === undefined) && v[6] === false), JSON.stringify(got))
+                            assert.equal(hit.n, 0)
+                            if (isBad) {
+                                assert.ok(r.err !== undefined || r.v[0].ok === 0, JSON.stringify(r))
+                            }
+                            if (fn === 'del') {
+                                assert.deepEqual(await ids(), isBad ? [a] : [])
+                            }
+                            else if (!isBad || fn === 'save') {
+                                assert.equal((await adm.selectByPk(b, cs)).name, 'n2')
+                            }
+                        }
+                    }
+                })
+            }
+
+            it('del: 主鍵名之存取器在原型上而不可列舉者(類別之getter), 逐筆error事件與change事件之列讀得undefined而不執行之', async function() {
+                //R44-1
+                let hit = { n: 0 }
+                class Row {
+
+                    constructor(name) {
+                        this.name = name
+                    }
+
+                    get id() {
+                        hit.n++
+                        return 'x'
+                    }
+
+                }
+                let w = mk()
+                let got = []
+                for (let ev of ['change', 'error']) {
+                    w.on(ev, (mode, data) => got.push([ev, ...data.map((v) => [v.name, v.id])]))
+                }
+                let r = await settle(w.del([new Row('a'), new Row('b')], cs))
+                assert.deepEqual(r.v?.map((v) => v.ok), [0, 0], r.err)
+                assert.deepEqual(got, [['error', ['a', undefined]], ['error', ['b', undefined]], ['change', ['a', undefined], ['b', undefined]]])
+                assert.equal(hit.n, 0)
+            })
 
             it('緩衝區已分離者整批reject而不寫入, error事件恰一次且data為null; 於佇列中才分離者存入呼叫當下之內容', async function() {
                 for (let fn of ['insert', 'insertBulk', 'save']) {

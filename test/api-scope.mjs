@@ -4,7 +4,7 @@ import assert from 'assert'
 import wo from '../src/WOrmReladb.mjs'
 
 
-//本檔為mssql與sqlite共用之defaultScope測試套組(CLAUDE_rulebook.md之R16), 由api-sqlite.test.mjs與api-mssql.test.mjs引入
+//本檔為mssql與sqlite共用之defaultScope測試套組(sgud/rule/rulebook_write.md之R16), 由api-sqlite.test.mjs與api-mssql.test.mjs引入
 //sequelize預設以Object.assign合併scope.where與傳入where(同名頂層鍵後者覆寫), scope.where為Sequelize.literal或Sequelize.where(非一般物件)時scope直接被丟棄;
 //WOrmReladb於Sequelize實例之define層級設定whereMergeStrategy:'and', 令兩者一律以AND結合
 //5種defaultScope(純鍵、Op.or、Op.and、Sequelize.literal、Sequelize.where) x 5種find, 對公開select與delAll:

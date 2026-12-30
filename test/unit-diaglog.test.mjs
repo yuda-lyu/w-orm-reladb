@@ -32,6 +32,7 @@ let LABELS = [
     'change handler threw',
     'error handler threw',
     'can not import model',
+    'can not create table',
     '@journeyapps/sqlcipher can not support transaction.',
     'generate file:',
     'save file catch',

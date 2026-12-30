@@ -4,7 +4,7 @@ import Sequelize from 'sequelize'
 import wo from '../src/WOrmReladb.mjs'
 
 
-//本檔為mssql與sqlite共用之寫入側DATE範圍檢核測試套組(CLAUDE_rulebook.md之R12), 由api-sqlite.test.mjs與api-mssql.test.mjs引入
+//本檔為mssql與sqlite共用之寫入側DATE範圍檢核測試套組(sgud/rule/rulebook_write.md之R12), 由api-sqlite.test.mjs與api-mssql.test.mjs引入
 //規格句(R12, dspec〈一之三〉8.): 以文字儲存日期之後端, 寫入拒收範圍外Date——DATE/DATEONLY欄之值須為年份在1–9999之有效時間,
 //範圍外與無效時間(Invalid Date、NaN、垃圾字串…, sqlite會存為字典序大於任何年份之文字Invalid date)皆使insert、insertBulk、save整批reject且資料庫不變;
 //訊息不回顯值; error事件於reject前恰一次、change不發; 兩方言行為一致(mssql於送出前即拒); 檢查之值即使用之值(具狀態之valueOf不得於二次求值時存入範圍外年份)

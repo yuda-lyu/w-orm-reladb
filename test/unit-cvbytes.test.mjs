@@ -3,14 +3,15 @@ import vm from 'vm'
 import { spawnSync } from 'child_process'
 import Sequelize from 'sequelize'
 import cvBytes, { isBytes, isBinCol, isNoBytesCol, toBuffer } from '../src/cvBytes.mjs'
-import fixWriteSql, { WRITE, BytesErr } from '../src/fixWriteSql.mjs'
-import copyRows, { cloneRow, chkRows } from '../src/copyRows.mjs'
+import fixWriteSql, { WRITE, BytesErr, keepBlobDefaults } from '../src/fixWriteSql.mjs'
+import copyRows, { chkRows } from '../src/copyRows.mjs'
 
 
-//R39(sgud/rule/rulebook_write.md): 欄位型別之分類, 與產生寫入語句時之處置; 皆不連線. 實際存入之內容見api-rowinput.mjs
+//R39(sgud/rule/rulebook_row.md): 欄位型別之分類, 與產生寫入語句時之處置; 皆不連線. 實際存入之內容見api-rowinput.mjs
 //  R39之9. 不可存入位元組值之型別全集: sequelize之文字、數值、日期、布林各型別, 與model內以字串所寫而屬該四類者; 二進位欄(含STRING、CHAR之binary)、JSON、VIRTUAL、只有特定資料庫具備之專用型別不在其內
 //  R39之8. mssql之二進位欄: 單列新增與更新之null以字面值NULL送出, 多列新增之值, 凡單列新增以位元組送出者亦以相同之位元組送出; 其他值、其他欄、其他資料庫與未帶標記者, 語句與未處置時逐字相同
-//  R39之10. 產生語句時, 不可存入之欄有位元組值者拋BytesErr而不產生語句, 記其屬性名、值、該列與位置; 不改寫傳入之列. 寫入前只判所給之值即可確定者, 不為判定而建立實例
+//  R39之10. 產生語句時, 任何欄之Blob與不可存入之欄之位元組值拋BytesErr而不產生語句, 記其屬性名、值、該列與位置; 不改寫傳入之列. 寫入前只判所給之值即可確定者, 不為判定而建立實例
+//  R39之3. 二進位欄之位元組值: 無setter者於寫入前換為Buffer; 有setter者收到所給之值, 其所設入者於產生語句時換為Buffer; STRING.BINARY、CHAR.BINARY欄有setter者於寫入前以Buffer另執行一次
 //  R39之11. 只及於選項之標記所指之model
 //  R39之12. 複製數據時, 位元組值之內容亦為獨立之複本
 //  R39之13. toBuffer所回傳之Buffer為所給之值所指之範圍, 與其共用記憶體; 數字陣列者為新配置, 每個數字一個位元組
@@ -161,7 +162,7 @@ describe('R39 位元組值與欄位型別', function() {
             }
         })
 
-        it('不可存入者、setter拋錯者與有setter而不於此判定者, 所交回之列即為所給者', function() {
+        it('不可存入者、有setter而不於此判定者, 所交回之列即為所給者; setter所設入之Blob不於此判定', function() {
             let md = mkMd({
                 raw: {
                     type: DataTypes.VIRTUAL,
@@ -176,7 +177,7 @@ describe('R39 位元組值與欄位型別', function() {
                     }
                 },
             })
-            for (let [ex, col] of [[{ str: new Blob(['a']) }, 'str'], [{ raw: new Blob(['a']) }, 'str'], [{ dat: u8(1) }, 'dat'], [{ str: u8(1) }, null], [{ bad: u8(1) }, null]]) {
+            for (let [ex, col] of [[{ str: new Blob(['a']) }, 'str'], [{ raw: new Blob(['a']) }, null], [{ dat: u8(1) }, 'dat'], [{ str: u8(1) }, null], [{ bad: u8(1) }, null]]) {
                 let v = { id: 'a', ...ex }
                 let r = cvBytes(md, v)
                 assert.equal(r.col, col)
@@ -200,8 +201,77 @@ describe('R39 位元組值與欄位型別', function() {
                 assert.ok(cvBytes(md, v).v === v)
             }
             assert.equal(n, 0)
-            cvBytes(md, { id: 'a', up: 'x', blo: u8(1) })
-            assert.equal(n, 1, '對照: 有須處置之值者以實例取得存入之值')
+            assert.ok(Buffer.isBuffer(cvBytes(md, { id: 'a', up: 'x', blo: u8(1) }).v.blo))
+            assert.equal(n, 0, '須換為Buffer者亦不建立實例')
+        })
+
+        it('有setter之二進位欄不更動亦不建立實例, 由VIRTUAL欄之setter設入者亦同; 同列無setter者照換', function() {
+            let n = 0
+            let to = (k) => function(v) {
+                n++
+                this.setDataValue(k, v)
+            }
+            let md = mkMd({
+                sbl: { type: DataTypes.BLOB, set: to('sbl') },
+                vbi: { type: 'VARBINARY(50)', set: to('vbi') },
+                raw: { type: DataTypes.VIRTUAL, set: to('blo') },
+            })
+            for (let ex of [{ sbl: u8(1) }, { vbi: u8(1) }, { raw: u8(1) }, { sbl: new Blob(['a']) }, { sbl: [1, 2] }]) {
+                let v = { id: 'a', ...ex }
+                let r = cvBytes(md, v)
+                assert.ok(r.v === v && r.col === null, Object.keys(ex)[0])
+            }
+            let a = u8(1)
+            let r = cvBytes(md, { id: 'a', sbl: a, blo: a }).v
+            assert.ok(r.sbl === a && Buffer.isBuffer(r.blo))
+            assert.equal(n, 0)
+        })
+
+        it('STRING.BINARY、CHAR.BINARY欄有setter者: 原樣設入須轉換之值者換為Buffer, 由VIRTUAL欄之setter設入者亦同; setter已轉為他值者與他欄不更動; 沒有須轉換之值者不建立實例', function() {
+            let seen = []
+            let to = (k, f = (v) => v) => function(v) {
+                seen.push(k)
+                this.setDataValue(k, f(v))
+            }
+            let md = mkMd({
+                sbi: { type: DataTypes.STRING(8, true), set: to('sbi') },
+                cbi: { type: DataTypes.CHAR(8, true), set: to('cbi', () => 'z') },
+                sbl: { type: DataTypes.BLOB, set: to('sbl') },
+                raw: { type: DataTypes.VIRTUAL, set: to('sbi') },
+            })
+            let hexOf = (v) => (Buffer.isBuffer(v) ? v.toString('hex') : v)
+            let [a, b] = [u8(1, 2), u8(3)]
+            let r = cvBytes(md, { id: 'a', sbi: a, cbi: b, sbl: b }).v
+            assert.equal(hexOf(r.sbi), '0102')
+            assert.ok(r.cbi === b && r.sbl === b)
+            assert.deepEqual(seen, ['sbi', 'cbi', 'sbl'])
+            assert.equal(hexOf(cvBytes(md, { id: 'a', raw: a }).v.raw), '0102')
+            assert.equal(hexOf(cvBytes(md, { id: 'a', sbi: [1, 255] }).v.sbi), '01ff')
+            seen = []
+            for (let ex of [{ sbi: Buffer.from('a') }, { sbi: 'x', cbi: 'y' }, { blo: Buffer.from('a') }]) {
+                let v = { id: 'a', ...ex }
+                assert.ok(cvBytes(md, v).v === v)
+            }
+            assert.deepEqual(seen, [])
+
+            //只有一個此種欄之model亦同; 他欄所給之陣列不須轉換, 不因此建立實例; 所給之鍵為BLOB欄而其setter兼設此種欄者, BLOB欄亦存入該值, 故不更動
+            md = mkMd({
+                sbi: { type: DataTypes.STRING(8, true), set: to('sbi') },
+                two: {
+                    type: DataTypes.BLOB,
+                    set(v) {
+                        this.setDataValue('two', v)
+                        this.setDataValue('sbi', v)
+                    },
+                },
+                jso: DataTypes.JSON,
+            })
+            let v = { id: 'a', sbi: 'x', jso: [1] }
+            assert.ok(cvBytes(md, v).v === v)
+            assert.deepEqual(seen, [])
+            assert.equal(hexOf(cvBytes(md, { id: 'a', sbi: a }).v.sbi), '0102')
+            v = { id: 'a', two: a }
+            assert.ok(cvBytes(md, v).v === v)
         })
 
         it('二進位欄之位元組值換為同內容之Buffer而不改寫傳入之列; 其他欄之值原樣交回', function() {
@@ -288,7 +358,7 @@ describe('R39 位元組值與欄位型別', function() {
             }
         })
 
-        it('model之setterMethods亦為setter: 有之者各欄皆不於此處判定; 其將所給之值設入非二進位欄者, 所給之值不換為Buffer; 設入JSON欄而自帶toJSON之Blob不視為Blob', function() {
+        it('model之setterMethods亦為setter: 有之者各欄皆不於此處判定; 其將所給之值設入非二進位欄者, 所給之值不換為Buffer; 其所設入之Blob不於此處判定', function() {
             let md = mkMd({ jso: DataTypes.JSON }, {
                 setterMethods: {
                     raw(v) {
@@ -296,14 +366,19 @@ describe('R39 位元組值與欄位型別', function() {
                     }
                 }
             })
-            let blob = Object.assign(new Blob(['a']), { toJSON: () => 'a' })
-            for (let ex of [{ str: Buffer.from('a') }, { raw: u8(1) }, { raw: blob }]) {
+            for (let ex of [{ str: Buffer.from('a') }, { raw: u8(1) }, { raw: new Blob(['a']) }]) {
                 let v = { id: 'a', ...ex }
                 let r = cvBytes(md, v)
                 assert.equal(r.col, null)
                 assert.ok(r.v === v, Object.keys(ex)[0])
             }
-            assert.deepEqual([cvBytes(md, { id: 'a', raw: new Blob(['a']) }).col, cvBytes(mkMd(), { id: 'a', str: Buffer.from('a') }).col], ['jso', 'str'], '對照')
+            assert.equal(cvBytes(mkMd(), { id: 'a', str: Buffer.from('a') }).col, 'str', '對照')
+        })
+
+        it('JSON欄自帶toJSON之Blob不視為Blob, 沒有者與其他欄者視為Blob', function() {
+            let md = mkMd({ jso: DataTypes.JSON })
+            let blob = () => Object.assign(new Blob(['a']), { toJSON: () => 'a' })
+            assert.deepEqual([{ jso: blob() }, { jso: new Blob(['a']) }, { str: blob() }, { blo: blob() }].map((v) => cvBytes(md, { id: 'a', ...v }).col), [null, 'jso', 'str', 'blo'])
         })
 
         it('有setter之model由產生語句時判定: 轉為文字者、原樣設入者、設入他欄者、拋錯者皆不於此處判定', function() {
@@ -458,6 +533,108 @@ describe('R39 位元組值與欄位型別', function() {
             })
         }
 
+        for (let dialect of ['mssql', 'sqlite']) {
+            let fixed = DBS[dialect][1]
+
+            it(`${dialect}: 二進位欄之位元組值以Buffer送出, 語句與綁定值同以相同內容之Buffer所給者, 不改寫傳入之列`, function() {
+                for (let [name, gen] of Object.entries(GENS)) {
+                    for (let col of ['blo', 'sbi', 'cbi', 'vbi', 'img']) {
+                        for (let v of [u8(1, 2, 3), u8(1, 2, 3).buffer, new DataView(u8(0, 1, 2, 3).buffer, 1)]) {
+                            let row = Object.freeze({ id: 'a', [col]: v })
+                            assert.deepEqual(gen(fixed, row, mk(fixed)), gen(fixed, { id: 'a', [col]: Buffer.from([1, 2, 3]) }, mk(fixed)), `${name} ${col}`)
+                            assert.ok(row[col] === v)
+                        }
+                    }
+                    assert.deepEqual(gen(fixed, { id: 'a', sbi: [1, 255] }, mk(fixed)), gen(fixed, { id: 'a', sbi: Buffer.from([1, 255]) }, mk(fixed)), `${name} 數字陣列`)
+                }
+            })
+
+            it(`${dialect}: 任何欄之Blob皆拋BytesErr, 記屬性名、值與位置; 未帶標記者不判定`, function() {
+                let v = Object.assign(new Blob(['a']), { toJSON: () => 'a' })
+                for (let [name, gen] of Object.entries(GENS)) {
+                    for (let col of ['str', 'num', 'blo', 'sbi', 'cbi', 'vbi', 'img', 'nvc', 'xml']) {
+                        assert.throws(() => gen(fixed, { id: 'a', [col]: v }, mk(fixed)), (err) => {
+                            assert.ok(err instanceof BytesErr && err.value === v)
+                            assert.deepEqual([err.message, err.what, err.col, err.row.id, err.ind], ['a Blob can not be stored', 'a Blob', col, 'a', name === 'bulk' ? 1 : undefined], name)
+                            return true
+                        })
+                    }
+                    let msg = null
+                    try {
+                        gen(fixed, { id: 'a', str: v }, {})
+                    }
+                    catch (err) {
+                        msg = err.message
+                    }
+                    assert.notEqual(msg, 'a Blob can not be stored', name)
+                }
+            })
+        }
+
+        it('sqlite: JSON欄自帶toJSON之Blob以其內容送出, 沒有者拋BytesErr', function() {
+            let sq = mkSq('sqlite')
+            fixWriteSql(sq, 'sqlite')
+            let db = { md: sq.define('t', { id: { type: DataTypes.STRING, primaryKey: true }, jso: DataTypes.JSON }, { timestamps: false }), qg: sq.getQueryInterface().queryGenerator }
+            for (let [name, gen] of Object.entries(GENS)) {
+                assert.match(JSON.stringify(gen(db, { id: 'a', jso: Object.assign(new Blob(['a']), { toJSON: () => ({ n: 1 }) }) }, mk(db))), /\{\\+"n\\+":1\}/, name)
+                assert.throws(() => gen(db, { id: 'a', jso: new Blob(['a']) }, mk(db)), { message: 'a Blob can not be stored', col: 'jso' }, name)
+            }
+        })
+
+        it('model之預設值為Blob者(直接給予或由函數回傳): 以該model建立之實例產生語句時拋BytesErr, JSON欄自帶toJSON者存其內容; 沒有處置者sequelize將其換為{}', function() {
+            let blob = new Blob(['a'])
+            let own = Object.assign(new Blob(['a']), { toJSON: () => ({ n: 1 }) })
+            for (let [type, value, what] of [[DataTypes.STRING, blob, 'a Blob'], [DataTypes.BLOB, blob, 'a Blob'], [DataTypes.DATE, blob, 'a Blob'], [DataTypes.JSON, blob, 'a Blob'], [DataTypes.BLOB, own, 'a Blob'], [DataTypes.JSON, own, null]]) {
+                for (let defaultValue of [value, () => value]) {
+                    let sq = mkSq('sqlite')
+                    fixWriteSql(sq, 'sqlite')
+                    let md = sq.define('t', { id: { type: DataTypes.STRING, primaryKey: true }, c: { type, defaultValue } }, { timestamps: false })
+                    let db = { md, qg: sq.getQueryInterface().queryGenerator }
+                    let get = () => md.build({ id: 'a' }).dataValues
+                    assert.deepEqual(Object.keys(get().c), [], '前提: 未處置者已看不出為Blob')
+                    assert.equal(get().c instanceof Blob, false)
+                    keepBlobDefaults(md)
+                    for (let name of ['insert', 'bulk']) {
+                        let gen = () => GENS[name](db, get(), mk(db))
+                        if (what === null) {
+                            assert.match(JSON.stringify(gen()), /\{\\+"n\\+":1\}/, name)
+                        }
+                        else {
+                            assert.throws(gen, (err) => err instanceof BytesErr && err.what === what && err.col === 'c' && err.value === value, name)
+                        }
+                    }
+
+                    //有給該欄者不用預設值
+                    assert.equal(md.build({ id: 'a', c: null }).dataValues.c, null)
+                }
+            }
+        })
+
+        it('model之預設值不為Blob者, 處置前後所得相同, 取值次數不變', function() {
+            let cnt = 0
+            let sq = mkSq('sqlite')
+            let md = sq.define('t', {
+                id: { type: DataTypes.STRING, primaryKey: true },
+                s: { type: DataTypes.STRING, defaultValue: 'x' },
+                n: { type: DataTypes.INTEGER, defaultValue: 0 },
+                z: { type: DataTypes.STRING, defaultValue: null },
+                b: { type: DataTypes.BLOB, defaultValue: Buffer.from([1, 2]) },
+                j: { type: DataTypes.JSON, defaultValue: { a: [1] } },
+                l: { type: DataTypes.JSON, defaultValue: [1, 2] },
+                f: { type: DataTypes.INTEGER, defaultValue: () => ++cnt },
+                q: { type: DataTypes.STRING, defaultValue: Sequelize.literal('1') },
+            }, { timestamps: false })
+            let get = () => {
+                cnt = 0
+                let r = md.build({ id: 'a' }).dataValues
+                return [Object.keys(r), r.s, r.n, r.z, r.b.toString('hex'), r.j, r.l, r.f, r.q.val, cnt]
+            }
+            let r0 = get()
+            keepBlobDefaults(md)
+            assert.deepEqual(get(), r0)
+            assert.equal(r0[9], 1)
+        })
+
         it('mssql: 單列新增與更新之二進位欄, null以字面值NULL送出而不成為綁定值; 其他欄之null不變', function() {
             let [plain, fixed] = DBS.mssql
             for (let col of BINS) {
@@ -561,7 +738,7 @@ describe('R39 位元組值與欄位型別', function() {
     })
 
 
-    describe('copyRows、cloneRow(R39之12.)', function() {
+    describe('copyRows(R39之12.)', function() {
 
         //VALUES, 各種位元組值; 所指範圍皆不自緩衝區之起點始
         let ab = () => new Uint8Array([9, 9, 9, 9, 9, 9, 9, 9, 1, 2, 3, 4, 5, 6, 7, 8]).buffer
@@ -597,7 +774,7 @@ describe('R39 位元組值與欄位型別', function() {
                 let v = mkValue()
                 let exp = Buffer.from(bytesOf(v)).toString('hex')
                 let r = copyRows([{ id: 'a', v, o: { a: [v] } }], 'id')
-                for (let c of [r[0].v, r[0].o.a[0], cloneRow({ v }).v]) {
+                for (let c of [r[0].v, r[0].o.a[0], copyRows({ id: 'b', v }, 'id').v]) {
                     assert.equal(Object.getPrototypeOf(c), Object.getPrototypeOf(v), what)
                     assert.equal(c.length, v.length, what)
                     assert.equal(Object.getPrototypeOf(c.buffer ?? c), Object.getPrototypeOf(v.buffer ?? v), what)
@@ -633,7 +810,7 @@ describe('R39 位元組值與欄位型別', function() {
             assert.deepEqual([r.stdout.trim(), r.stderr], ['["0000","6162"]', ''])
         })
 
-        it('cloneRow: 恆得新物件, 帶自訂標籤者以其自有欄位另建一列而原型不變; 非物件者原樣', function() {
+        it('單一列亦得新物件, 帶自訂標籤者以其自有欄位另建一列而原型不變; 不是一列者原樣', function() {
             class Tag {
 
                 constructor() {
@@ -646,12 +823,14 @@ describe('R39 位元組值與欄位型別', function() {
 
             }
             let v = new Tag()
-            let r = cloneRow(v)
+            let r = copyRows(v, 'id')
             v.v.fill(0)
             assert.deepEqual({ ...r }, { v: Buffer.from('ab') })
             assert.notEqual(r, v)
             assert.equal(Object.getPrototypeOf(r), Tag.prototype)
-            assert.deepEqual([1, 'ab', null, undefined].map((x) => cloneRow(x)), [1, 'ab', null, undefined])
+            let xs = [1, 'ab', null, undefined, [1], () => {}, new Date(0), new Map([[1, 2]])]
+            assert.ok(copyRows([...xs, 0], 'id').slice(0, -1).every((x, k) => x === xs[k]))
+            assert.ok(xs.filter((x) => !Array.isArray(x)).every((x) => copyRows(x, 'id') === x))
         })
 
         it('copyRows: 列內指向該列自己之參照, 於複本內指向該列之複本; 不同列各自獨立', function() {
@@ -659,7 +838,7 @@ describe('R39 位元組值與欄位型別', function() {
             v.self = v
             v.o.up = v
             v.list = [v]
-            for (let r of [copyRows(v, 'id'), copyRows([v, v], 'id')[1], cloneRow(v)]) {
+            for (let r of [copyRows(v, 'id'), copyRows([v, v], 'id')[1]]) {
                 assert.notEqual(r, v)
                 assert.equal(r.self, r)
                 assert.equal(r.o.up, r)
@@ -670,7 +849,7 @@ describe('R39 位元組值與欄位型別', function() {
             assert.notEqual(rs[0], rs[1])
         })
 
-        it('copyRows: 有欄位之列不讀其型別標籤, 原型上之標籤存取器不執行(R44); 沒有欄位者讀之以分辨是否為內建物件', function() {
+        it('copyRows: 有欄位之列不讀其型別標籤, 原型上之標籤存取器不執行; 沒有欄位者讀之, 帶自訂標籤者不是一列(R44)', function() {
             let n = 0
             let proto = {
                 get [Symbol.toStringTag]() {
@@ -684,7 +863,7 @@ describe('R39 位元組值與欄位型別', function() {
             assert.ok(n > 0)
         })
 
-        it('cloneRow: 原型上有同名setter之欄(由套件補入之主鍵即以defineProperty設為自有), 複本仍有該欄而不呼叫setter, 原型與Symbol鍵不變; 內建種類之列種類不變', function() {
+        it('原型上有同名setter之欄(由套件補入之主鍵即以defineProperty設為自有), 複本仍有該欄而不呼叫setter, 原型與Symbol鍵不變', function() {
             let n = 0
             class Acc {
 
@@ -701,15 +880,31 @@ describe('R39 位元組值與欄位型別', function() {
             let v = Object.defineProperty(new Acc(), 'id', { value: 'own', enumerable: true, writable: true, configurable: true })
             Object.assign(v, { o: { b: Buffer.from('ab') }, [sym]: 1 })
             v.self = v.o
-            let r = cloneRow(v)
+            let r = copyRows(v, 'id')
             v.o.b.fill(0)
             assert.equal(n, 0)
             assert.deepEqual({ ...r }, { id: 'own', o: { b: Buffer.from('ab') }, self: { b: Buffer.from('ab') }, [sym]: 1 })
             assert.equal(r.self, r.o, '列內之共用參照不變')
             assert.equal(Object.getPrototypeOf(r), Acc.prototype)
-            let d = Object.assign(new Date(5), { id: 'a' })
-            assert.deepEqual([cloneRow(d).getTime(), cloneRow(d).id, cloneRow(d) === d], [5, 'a', false])
-            assert.deepEqual([...cloneRow(new Map([[1, 2]]))], [[1, 2]])
+        })
+
+        it('不能讀取之位元組值: 於列、巢狀、陣列內者, 與直接為陣列之元素者, 皆拋錯', function() {
+            let gone = () => {
+                let v = new Uint8Array(4)
+                structuredClone(v.buffer, { transfer: [v.buffer] })
+                return v
+            }
+            let short = () => { //緩衝區縮小後, 所指之範圍已不在其內
+                let ab = new ArrayBuffer(8, { maxByteLength: 8 })
+                let v = new Uint8Array(ab, 4, 4)
+                ab.resize(2)
+                return v
+            }
+            for (let mkV of [gone, short]) {
+                for (let data of [{ id: 'a', v: mkV() }, [{ id: 'a', o: { l: [mkV()] } }], [{ id: 'a' }, mkV()]]) {
+                    assert.throws(() => copyRows(data, 'id'), { message: 'unreadable bytes' })
+                }
+            }
         })
 
     })

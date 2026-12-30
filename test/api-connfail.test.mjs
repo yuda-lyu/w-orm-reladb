@@ -6,7 +6,7 @@ import wo from '../src/WOrmReladb.mjs'
 import { startFakeTds, ENC, TDS } from './tools/fakeTds.mjs'
 
 
-//spec: sgud/rule/rulebook_conn.md 之 R47(連線或認證失敗者不留開啟之連線)
+//spec: sgud/rule/rulebook_errmsg.md 之 R47(連線或認證失敗者不留開啟之連線)
 //  mssql: 伺服器回錯誤而不斷線(假TDS伺服器)時, 不論失敗於交握或登入, 失敗回報後該連線即由驅動關閉, 不待sequelize關閉
 //  sqlite: 檔案不是資料庫者, 各函數回報失敗後該檔即可刪除(Windows上開啟中之資料庫檔無法刪除)
 //本檔不需docker; 其餘方言之驅動不在本套件之開發相依內, 不於此驗
@@ -87,7 +87,7 @@ describe('R47 連線或認證失敗者不留開啟之連線', function() {
                 let w = wo({ url: 'sqlite://', storage: fp, cl: 'users', fdModels: './models' })
                 w.on('error', () => {})
                 let r = await fn(w).then((v) => ({ v }), (err) => ({ err }))
-                assert.ok(r.err !== undefined || r.v.every((v) => v.ok === 0), JSON.stringify(r))
+                assert.ok(r.err !== undefined || (r.v.length > 0 && r.v.every((v) => v.ok === 0)), JSON.stringify(r)) //回空陣列者不算回報失敗
                 fs.unlinkSync(fp)
                 assert.equal(fs.existsSync(fp), false)
             })

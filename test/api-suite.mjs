@@ -887,7 +887,7 @@ export function defineSuites(label, getOpt) {
 
     describe(`${label} find`, function() {
 
-        //條件(find)之轉譯, 對應CLAUDE_rulebook.md之R1–R7; 預期值皆由帳本規則推得, 非現況指紋
+        //條件(find)之轉譯, 對應sgud/rule之R1–R7(R1–R3、R5、R6在rulebook_find.md, R4在rulebook_find_value.md, R7在rulebook_errmsg.md); 預期值皆由帳本規則推得, 非現況指紋
         //資料: r1–r5各欄有值, r6除主鍵外皆為null; r2之d為本地今日00:00(用以驗DATE條件不得以今日00:00比對而誤刪)
 
         let Op = Sequelize.Op

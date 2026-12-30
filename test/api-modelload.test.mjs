@@ -11,7 +11,8 @@ import { mkRevoked } from './tools/hostile.mjs'
 //model檔之載入、重新載入與路徑(rulebook R45、R46; sqlite, 不需外部資料庫)
 //規格句:
 //  R45-1 model檔存在而載入失敗(語法錯誤、定義函數拋錯、不合法之JSON)者, 訊息為can not import model: <cl>, failed to load <cl>.<類型>: 不叫使用端去產生model, 不含路徑與原錯誤文字; 原錯誤只進診斷輸出
-//  R45-2 model檔不存在者, 及連線、同步失敗者, 訊息不變
+//  R45-2 model檔不存在者訊息不變
+//  R45-4 model已載入而無法連線或資料庫拒絕建表者, createStorage之訊息為can not create table: <cl>, 原錯誤只進診斷輸出(標籤同此): 檔案已有, 不叫使用端去產生
 //  R45-3 同一行程內改寫model檔者, 其後之操作用新定義; 內容不變者只執行一次; js與json行為相同
 //  R46-1 opt.fdModels於建構時解析為絕對路徑, 其後變更工作目錄不影響; genModelsByDB之輸出夾於呼叫當下解析
 //  R46-2 genModelsByTabs之fd給了而不是有內容之字串者拒絕, 先於建立資料夾; 未給者為預設
@@ -76,7 +77,7 @@ describe('model檔之載入與路徑(R45、R46)', function() {
             })
         }
 
-        it('檔案不存在、為資料夾、表名不可作為檔名、同步失敗者: 訊息不變', async function() {
+        it('檔案不存在、為資料夾、表名不可作為檔名者: 訊息不變', async function() {
             //R45-2: 對照案
             let old = (cl, type = 'js') => ({ err: `can not import model: ${cl}, need to use genModelsByDB, genModelsByTabs or create ${cl}.${type}` })
             assert.deepEqual(await settle(mk('absent').w.select()), old('absent'))
@@ -84,10 +85,30 @@ describe('model檔之載入與路徑(R45、R46)', function() {
             fs.mkdirSync(path.join(fd, 'isdir.js'))
             assert.deepEqual(await settle(mk('isdir').w.select()), old('isdir'))
             assert.deepEqual(await settle(mk('../x').w.select()), old('../x'))
-            fs.writeFileSync(path.join(fd, 'good.js'), jsModel('good', []), 'utf8')
-            fs.mkdirSync(path.join(fd, 'db.sqlite'))
-            assert.deepEqual(await settle(mk('good', { storage: path.join(fd, 'db.sqlite') }).w.createStorage()), old('good'))
         })
+
+    })
+
+
+    describe('檔案載入成功而建表失敗(R45-4)', function() {
+
+        let badType = (cl) => jsModel(cl, ['a']).replace('a: { type:', 'a: { defaultValue: sequelize.literal(\'(SECRET-SYNC\'), type:')
+        let CASES = [
+            ['無法開啟資料庫', 'syncconn', (cl) => jsModel(cl, []), 'syncdir'],
+            ['資料庫拒絕建表之語句', 'syncddl', badType, 'syncddl.sqlite'],
+        ]
+        for (let [t, cl, code, storage] of CASES) {
+            it(`${t}: createStorage之訊息為固定詞彙, 不含原錯誤文字; 原錯誤只進診斷輸出一次`, async function() {
+                fs.writeFileSync(path.join(fd, `${cl}.js`), code(cl), 'utf8')
+                fs.mkdirSync(path.join(fd, 'syncdir'), { recursive: true })
+                let { w, logs, evs } = mk(cl, { storage: path.join(fd, storage) })
+                assert.deepEqual(await settle(w.createStorage()), { err: `can not create table: ${cl}` })
+                assert.deepEqual(evs, [])
+                assert.deepEqual(logs.map((v) => v[0]), ['can not create table'])
+                assert.equal(logs[0][1].cl, cl)
+                assert.ok(logs[0].length === 3 && /SQLITE_(CANTOPEN|ERROR)/.test(String(logs[0][2].msg)), String(logs[0][2].msg))
+            })
+        }
 
     })
 
@@ -187,9 +208,10 @@ describe('model檔之載入與路徑(R45、R46)', function() {
                 let pm = w.genModelsByDB({ dialect: 'sqlite', storage: path.join(fd, 'one', 'cw.sqlite'), fdModels: './gen' })
                 process.chdir(fd)
                 await pm
-                let pm2 = w.genModelsByDB({ dialect: 'sqlite', storage: path.join(fd, 'one', 'cw.sqlite') })
-                await pm2
-                console.log('RESULT ' + JSON.stringify({ rows, two: fs.existsSync(path.join(fd, 'two', 'gen', 'cw.js')), root: fs.existsSync(path.join(fd, 'gen')), def: /"one"|'one'/.test(fs.readFileSync(path.join(fd, 'one', 'ms', 'cw.js'), 'utf8')) }))
+                let def = path.join(fd, 'one', 'ms', 'cw.js')
+                fs.writeFileSync(def, 'stale')
+                await w.genModelsByDB({ dialect: 'sqlite', storage: path.join(fd, 'one', 'cw.sqlite') })
+                console.log('RESULT ' + JSON.stringify({ rows, two: fs.existsSync(path.join(fd, 'two', 'gen', 'cw.js')), root: fs.existsSync(path.join(fd, 'gen')), def: /"one"|'one'|one:/.test(fs.readFileSync(def, 'utf8')), cwd: fs.existsSync(path.join(fd, 'ms')) }))
             `
             let dir = path.join(fd, 'cwd')
             fs.mkdirSync(dir, { recursive: true })
@@ -197,7 +219,8 @@ describe('model檔之載入與路徑(R45、R46)', function() {
                 execFile(process.execPath, ['--input-type=module', '-e', code, path.resolve('.'), dir], { windowsHide: true, timeout: 60000 }, (err, stdout, stderr) => (err ? reject(new Error(stderr)) : resolve(stdout)))
             })
             let r = JSON.parse(out.split('\n').find((v) => v.startsWith('RESULT ')).slice(7))
-            assert.deepEqual(r, { rows: [{ id: 'a', one: 'x' }], two: true, root: false, def: true })
+            //def: 省略fdModels之genModelsByDB覆寫建構時所解析之資料夾內之檔; cwd: 未寫至呼叫當下之工作目錄內之同名資料夾
+            assert.deepEqual(r, { rows: [{ id: 'a', one: 'x' }], two: true, root: false, def: true, cwd: false })
         })
 
     })

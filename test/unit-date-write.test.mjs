@@ -6,7 +6,7 @@ import * as cv from '../src/cvFind.mjs'
 import { withTz } from './tools/withTz.mjs'
 
 
-//寫入側DATE範圍檢核之純函數測試(CLAUDE_rulebook.md之R12), 不連線資料庫
+//寫入側DATE範圍檢核之純函數測試(sgud/rule/rulebook_write.md之R12), 不連線資料庫
 //規格句(R12): 凡寫入DATE/DATEONLY欄之值, 須為年份在1–9999之有效時間(DATE依UTC年, DATEONLY依實際存入之日期文字), 範圍外與無效時間(Invalid Date、NaN、垃圾字串…)皆拒收;
 //與條件側(R4)共用同一範圍判定inDateRange; 非DATE欄、非model欄位之鍵不檢; Sequelize.fn/literal等SQL運算式不檢;
 //檢查之值即使用之值: 通過檢核之物件值就地換成已檢核之標準值(Date或YYYY-MM-DD文字), 不再受自訂valueOf/toString/getTime之二次求值影響

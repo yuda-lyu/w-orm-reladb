@@ -6,7 +6,7 @@ import { withTz } from './tools/withTz.mjs'
 import { TZS, TZS_DST_EAST, pad, utcOf, wallIntl, tzSelfCheck, inYear } from './tools/floatTools.mjs'
 
 
-//第87項批B1(CLAUDE_rulebook.md之R14): ctx.dateNoTz:'floating'與匯出toFloating, 本檔不連線資料庫
+//第87項批B1(sgud/rule/rulebook_date.md之R14): ctx.dateNoTz:'floating'與匯出toFloating, 本檔不連線資料庫
 //  toFloating輸入空間表: 10個時區各146格(值形式10類, 邊界牆上時間11個) = 1460格, 預言機為Intl(ICU), 獨立於process.env.TZ之本地getter; 每時區先自證偏移
 //  cvFind之值域、語意、與'local'之差異、契約①(編碼後之浮動Date不可再當輸入)
 //命中集合之語意(時區矩陣、哨兵、契約②④之混用)由test/api-float.mjs於sqlite與mssql實際執行斷言
@@ -437,20 +437,20 @@ describe('cvFind ctx.dateNoTz:\'floating\'', function() {
         assert.strictEqual(md.where({ d: { $ne: null } }, cx), md.where({ d: { $ne: null } }))
     })
 
-    it('與\'local\'之差異: 負偏移時區之9999哨兵與夏令跳過之牆上時間, local拒收而floating可', function() {
+    it('與\'local\'之差異: 負偏移時區之9999哨兵, 與夏令跳過、重疊之牆上時間, local拒收而floating可', function() {
         withTz('America/Los_Angeles', () => {
             throwsMsg(() => cvFind({ d: { $gte: '9999-12-31T23:59:59' } }, { ...md.ctx, dateNoTz: 'local' }), '[date]')
             assert.ok(md.where({ d: { $gte: '9999-12-31T23:59:59' } }, { dateNoTz: 'floating' }).indexOf('9999-12-31 23:59:59.000 +00:00') >= 0)
         })
         withTz('America/New_York', () => {
-            throwsMsg(() => cvFind({ d: '2026-03-08T02:30:00' }, { ...md.ctx, dateNoTz: 'local' }), '[date]')
+            throwsMsg(() => cvFind({ d: '2026-03-08T02:30:00' }, { ...md.ctx, dateNoTz: 'local' }), 'does not exist in the host time zone')
             assert.ok(md.where({ d: '2026-03-08T02:30:00' }, { dateNoTz: 'floating' }).indexOf('2026-03-08 02:30:00.000 +00:00') >= 0)
-            //重疊時刻: local取較早者(EDT, +4h), floating依牆上時間(01:30 UTC)
-            assert.ok(md.where({ d: '2026-11-01T01:30:00' }, { dateNoTz: 'local' }).indexOf('2026-11-01 05:30:00.000 +00:00') >= 0)
+            //重疊時刻: local拒收(對應兩個瞬間), floating依牆上時間(01:30 UTC)
+            throwsMsg(() => cvFind({ d: '2026-11-01T01:30:00' }, { ...md.ctx, dateNoTz: 'local' }), 'occurs twice in the host time zone')
             assert.ok(md.where({ d: '2026-11-01T01:30:00' }, { dateNoTz: 'floating' }).indexOf('2026-11-01 01:30:00.000 +00:00') >= 0)
         })
         withTz('Europe/Berlin', () => {
-            throwsMsg(() => cvFind({ d: '2026-03-29T02:30:00' }, { ...md.ctx, dateNoTz: 'local' }), '[date]')
+            throwsMsg(() => cvFind({ d: '2026-03-29T02:30:00' }, { ...md.ctx, dateNoTz: 'local' }), 'does not exist in the host time zone')
             assert.ok(md.where({ d: '2026-03-29T02:30:00' }, { dateNoTz: 'floating' }).indexOf('2026-03-29 02:30:00.000 +00:00') >= 0)
         })
     })

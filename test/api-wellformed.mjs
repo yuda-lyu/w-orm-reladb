@@ -4,7 +4,7 @@ import wo from '../src/WOrmReladb.mjs'
 import cvStrCases from 'wsemi/src/_cvOrmStrCases.mjs'
 
 
-//本檔為mssql與sqlite共用之字串良構測試套組(CLAUDE_rulebook.md之R13), 由api-sqlite.test.mjs與api-mssql.test.mjs引入
+//本檔為mssql與sqlite共用之字串良構測試套組(sgud/rule/rulebook_str.md之R13), 由api-sqlite.test.mjs與api-mssql.test.mjs引入
 //規格句(dspec〈一之三〉9.): ORM字串(主鍵值、寫入資料之字串值與鍵名含巢狀與陣列元素、opt.db/opt.cl/opt.url/opt.storage)不得含孤立代理碼元, 主鍵另不得含NUL(值之NUL不拒);
 //處置與既有[無效主鍵]同形: insert/insertBulk寫入前整批reject且不寫任何一筆; save/del該筆ok:0附err而同批其他筆照常; selectByPk回null; 建構時opt不合者throw;
 //訊息為固定詞彙且不回顯值; 檢核作用於cloneDeep後之複本且先於isClosed以外之任何讀取、連線、寫入、刪除; 不隨autoGenPk改變

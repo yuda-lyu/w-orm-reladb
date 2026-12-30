@@ -3,7 +3,7 @@ import wo from '../src/WOrmReladb.mjs'
 import lowerCases from 'wsemi/src/_lowerFindCases.mjs'
 
 
-//本檔為mssql與sqlite共用之wsemi契約案例表_lowerFindCases(方言中立條件IR之契約表, 85案)測試套組(CLAUDE_rulebook.md之R15), 由api-sqlite.test.mjs與api-mssql.test.mjs引入
+//本檔為mssql與sqlite共用之wsemi契約案例表_lowerFindCases(方言中立條件IR之契約表, 85案)測試套組(sgud/rule/rulebook_find.md之R15), 由api-sqlite.test.mjs與api-mssql.test.mjs引入
 //本套件不採IR, 但此表之hits(手寫, 依SQL三值邏輯手推)是SQL族對公開select與delAll之共同期望, 作為日後任何翻譯層變更之守門
 //規則: 依表之columns建model(models/tlower.js), seed()6列; 逐案對公開select與delAll驗——
 //  非schema案兩函數須皆接受, select命中 = delAll實際刪除之id集合 = hits; hits為[]者恆假;

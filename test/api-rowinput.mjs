@@ -19,7 +19,7 @@ import { mkRevoked } from './tools/hostile.mjs'
 //  R38-4 autoInsert僅嚴格false不新增
 //  R39-1 BLOB欄(含model內以字串寫為BLOB、VARBINARY等者)收到型別陣列、DataView、ArrayBuffer、SharedArrayBuffer者存入其所指之位元組(含byteOffset不為0與長度0), 同值再存為內容相同; JSON欄內層依JSON序列化
 //  R39-2 Blob(含File)不可寫入資料庫之欄: insert與insertBulk整批reject, save該筆ok為0; 經setter轉為他值、VIRTUAL欄與非model之鍵不在此限
-//  R39-3 BLOB欄給null者存為NULL(含由setter、hook所設者); insertBulk所給之字串、陣列與insert存入相同之位元組
+//  R39-3 BLOB欄給null者存為NULL(含由setter、hook所設者); insertBulk所給之字串、陣列與insert存入相同之位元組; setter收到所給之值而不收到套件所轉換者, STRING.BINARY、CHAR.BINARY欄者除外
 //  R39-4 文字、數值、日期、布林欄(含model內以字串寫為NCHAR、MONEY等者)實際存入之值為位元組值者: insert與insertBulk整批reject而不寫入任何一筆, save該筆ok為0; 經setter、hook轉為他值、VIRTUAL欄與非model之鍵不在此限
 //  R39-5 判定不改變有效輸入之處置: setter與hook之執行次數與不判定時相同; 未給之欄之預設值只於新增時判定; 由hook轉交選項而寫入他model者不判定, 寫入同一model者判定
 //  R39-6 insertBulk之訊息所指為輸入之索引與欄名: 由hook開啟驗證者、同批主鍵重複者、hook改變列之次序或主鍵者皆然
@@ -57,6 +57,22 @@ let getModels = (isSqlite) => ({
     //setterMethods: full不是欄位而設name, n存為百倍; note為不寫入資料庫之欄
     rism: genModel('rism', [NAME, NUM, 'note: { type: DataTypes.VIRTUAL }'], ', setterMethods: { full(v) { this.setDataValue(\'name\', String(v)) }, n(v) { this.setDataValue(\'n\', v * 100) } }'),
     rits: genModel('rits', [NAME], ', timestamps: true'),
+    //risbi: STRING.BINARY、CHAR.BINARY欄之setter, 記錄各次呼叫之值而原樣設入
+    risbi: genModel('risbi', ['sbi', 'cbi'].map((k, i) => `${k}: { type: DataTypes.${['STRING', 'CHAR'][i]}(4, true), allowNull: true, set(v) { globalThis.__rowinputSets.push(['${k}', v]); this.setDataValue('${k}', v) } }`)),
+    //riblb: mk之setter將所給之Blob設入所指之欄; 各欄自身沒有setter
+    riblb: genModel('riblb', [
+        'str: { type: DataTypes.STRING, allowNull: true }',
+        'txt: { type: DataTypes.TEXT, allowNull: true }',
+        'num: { type: DataTypes.INTEGER, allowNull: true }',
+        'dec: { type: DataTypes.DECIMAL(10, 2), allowNull: true }',
+        'dat: { type: DataTypes.DATE, allowNull: true }',
+        'dao: { type: DataTypes.DATEONLY, allowNull: true }',
+        'boo: { type: DataTypes.BOOLEAN, allowNull: true }',
+        'blo: { type: DataTypes.BLOB, allowNull: true, field: \'c_blo\', defaultValue: () => globalThis.__rowinputNote }',
+        'sbi: { type: DataTypes.STRING(50, true), allowNull: true }',
+        'mk: { type: DataTypes.VIRTUAL, set([k, v]) { this.setDataValue(k, v) } }',
+        ...(isSqlite ? ['jso: { type: DataTypes.JSON, allowNull: true, defaultValue: () => globalThis.__rowinputJson }'] : []),
+    ]),
     //位元組與Blob: sbl之setter只轉Float32Array, 其餘原樣設入; fnm存檔名; vfi、vby設他欄; setterMethods之raw不是欄位而設blo, siz存檔案大小
     ribin: genModel('ribin', [
         'str: { type: DataTypes.STRING, allowNull: true }',
@@ -104,7 +120,7 @@ let getModels = (isSqlite) => ({
         'sdt: { type: \'SMALLDATETIME\', allowNull: true }',
         ...(isSqlite ? ['cit: { type: DataTypes.CITEXT, allowNull: true }'] : []),
     ]),
-    //rinot: str將Buffer轉為文字, blo原樣設入, 皆記錄次數; note之預設值由測試指定
+    //rinot: str將Buffer轉為文字, blo原樣設入, 皆記錄所收之值; note之預設值由測試指定
     rinot: genModel('rinot', [
         'str: { type: DataTypes.STRING, allowNull: true, set(v) { globalThis.__rowinputSets.push([\'str\', v]); this.setDataValue(\'str\', Buffer.isBuffer(v) ? v.toString() : v) } }',
         'blo: { type: DataTypes.BLOB, allowNull: true, set(v) { globalThis.__rowinputSets.push([\'blo\', v]); this.setDataValue(\'blo\', v) } }',
@@ -254,6 +270,7 @@ export function defineRowInputSuites(label, getOpt) {
         before(async function() {
             globalThis.__rowinputSets = []
             globalThis.__rowinputNote = null
+            globalThis.__rowinputJson = null
             fs.mkdirSync(fd, { recursive: true })
             let models = getModels(isSqlite)
             for (let cl of Object.keys(models)) {
@@ -269,6 +286,9 @@ export function defineRowInputSuites(label, getOpt) {
             await open('ribin')
             await open('rinot')
             await open('riint')
+            //risbi, sequelize於mssql為CHAR.BINARY欄產生CHAR(4) BINARY, 伺服器不收, 故自行建表
+            await open('risbi', isSqlite ? undefined : 'CREATE TABLE risbi (id NVARCHAR(255) NOT NULL PRIMARY KEY, sbi BINARY(4), cbi BINARY(4))')
+            await open('riblb')
             await open('riadd', isSqlite
                 ? 'CREATE TABLE riadd (id TEXT NOT NULL PRIMARY KEY, enu TEXT, uv4 TEXT, sma SMALLINT, dou DOUBLE, sbi VARBINARY(50), rvb VARBINARY(50), rbl BLOB, nch NCHAR(10), mny MONEY, sdt SMALLDATETIME, cit TEXT)'
                 : 'CREATE TABLE riadd (id NVARCHAR(255) NOT NULL PRIMARY KEY, enu VARCHAR(255), uv4 UNIQUEIDENTIFIER, sma SMALLINT, dou FLOAT, sbi VARBINARY(50), rvb VARBINARY(50), rbl VARBINARY(MAX), nch NCHAR(10), mny MONEY, sdt SMALLDATETIME)')
@@ -280,6 +300,7 @@ export function defineRowInputSuites(label, getOpt) {
             }
             delete globalThis.__rowinputSets
             delete globalThis.__rowinputNote
+            delete globalThis.__rowinputJson
             fs.rmSync(fd, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
         })
 
@@ -1234,18 +1255,18 @@ export function defineRowInputSuites(label, getOpt) {
 
             for (let [hook, mkHook, ways] of HOOKS) {
 
-                it(`${hook}將Buffer轉為字串者照常存入, 將字串改為位元組值者拒絕; ${ways.join('、')}`, async function() {
+                it(`${hook}將Buffer轉為字串者照常存入, 將字串改為位元組值或Blob者拒絕; ${ways.join('、')}`, async function() {
                     let { cs, md } = ws.ribin
                     for (let way of ways) {
                         let id = newId()
                         let r = await withHook(md, hook, mkHook('str', (v) => (v ? v.toString() : v)), () => runWay(way, id, { str: Buffer.from('ab') }, cs))
                         assert.equal(r.err, undefined, way)
                         assert.equal((await rowOf('ribin', id)).str, 'ab', way)
-                        for (let mkValue of [() => Buffer.from('ab'), () => new Uint8Array([1, 2])]) {
+                        for (let [mkValue, msg] of [[() => Buffer.from('ab'), msgOf(1, 'str')], [() => new Uint8Array([1, 2]), msgOf(1, 'str')], [() => new Blob(['ab']), 'invalid data: a Blob can not be stored at [data[1].str]']]) {
                             let id2 = newId()
                             let r2 = await withHook(md, hook, mkHook('str', (v) => (v ? mkValue() : v)), () => runWay(way, id2, { str: 'a' }, cs))
-                            assert.equal(way.startsWith('save') ? r2.v[1].err : r2.err, msgOf(1, 'str'), way)
-                            assert.equal((await rowOf('ribin', id2))?.str ?? null, null, way)
+                            assert.equal(way.startsWith('save') ? r2.v[1].err : r2.err, msg, way)
+                            assert.equal((await rowOf('ribin', id2))?.str, way === 'save更新' ? null : undefined, way) //更新者該列原有而該欄仍為NULL, 新增者沒有該列
                             assert.equal(await rowOf('ribin', `${id2}x`) === null, !way.startsWith('save'), way)
                         }
                     }
@@ -1332,7 +1353,7 @@ export function defineRowInputSuites(label, getOpt) {
 
             let msgOf = (k, col) => `invalid data: bytes can not be stored at [data[${k}].${col}]`
 
-            //runs, 各寫入方式: [函數, 是否先有該列, 是否先存同值, 比對內容與更新各建立一次實例之次數, 應執行之hook]
+            //RUNS, 各寫入方式: [函數, 是否先有該列, 是否先存同值, 比對內容與更新各建立一次實例之次數, 應執行之hook]
             let RUNS = {
                 'insert': ['insert', null, 1, ['beforeCreate', 'beforeValidate']],
                 'insertBulk': ['insertBulk', null, 1, ['beforeBulkCreate']],
@@ -1341,17 +1362,19 @@ export function defineRowInputSuites(label, getOpt) {
                 'save同值': ['save', 'same', 1, []],
             }
 
-            //[說明, 各欄之值, 另執行setter之次數, 應存之內容]; 型別陣列須先取得經setter之值才得轉換, 故多一次
-            for (let [what, mkCols, nMore, exp] of [
-                ['有setter之文字欄給Buffer', () => ({ str: Buffer.from('ab') }), 0, { str: 'ab' }],
-                ['有setter之BLOB欄給Buffer', () => ({ blo: Buffer.from([1, 2]) }), 0, { blo: '0102' }],
-                ['他欄給Buffer', () => ({ str: 'x', pbl: Buffer.from([1, 2]) }), 0, { str: 'x', pbl: '0102' }],
-                ['布林欄給單一位元組1之Buffer', () => ({ str: 'x', boo: Buffer.from([1]) }), 0, { str: 'x', boo: true }],
-                ['沒有位元組值', () => ({ str: 'x' }), 0, { str: 'x' }],
-                ['有setter之BLOB欄給Uint8Array', () => ({ blo: new Uint8Array([1, 2]) }), 1, { blo: '0102' }],
+            //[說明, 各欄之值, 應存之內容]
+            for (let [what, mkCols, exp] of [
+                ['有setter之文字欄給Buffer', () => ({ str: Buffer.from('ab') }), { str: 'ab' }],
+                ['有setter之BLOB欄給Buffer', () => ({ blo: Buffer.from([1, 2]) }), { blo: '0102' }],
+                ['他欄給Buffer', () => ({ str: 'x', pbl: Buffer.from([1, 2]) }), { str: 'x', pbl: '0102' }],
+                ['布林欄給單一位元組1之Buffer', () => ({ str: 'x', boo: Buffer.from([1]) }), { str: 'x', boo: true }],
+                ['沒有位元組值', () => ({ str: 'x' }), { str: 'x' }],
+                ['有setter之BLOB欄給Uint8Array', () => ({ blo: new Uint8Array([1, 2]) }), { blo: '0102' }],
+                ['有setter之BLOB欄給ArrayBuffer', () => ({ blo: new Uint8Array([1, 2]).buffer }), { blo: '0102' }],
+                ['有setter之BLOB欄給DataView, 他欄給Uint8Array', () => ({ blo: new DataView(new Uint8Array([1, 2]).buffer), pbl: new Uint8Array([3]) }), { blo: '0102', pbl: '03' }],
             ]) {
 
-                it(`${what}: setter與hook之執行次數同1.1.105`, async function() {
+                it(`${what}: setter與hook之執行次數同1.1.105, setter各次所收皆為所給之種類`, async function() {
                     let { w, cs, md } = ws.rinot
                     for (let [way, [name, first, nSet, hooks]] of Object.entries(RUNS)) {
                         let id = newId()
@@ -1378,7 +1401,8 @@ export function defineRowInputSuites(label, getOpt) {
                                 ALL.forEach((h) => md.removeHook(h, 'rowinputCount'))
                             }
                             let key = 'str' in mkCols() ? 'str' : 'blo'
-                            assert.deepEqual(globalThis.__rowinputSets.map((v) => v[0]), Array(nSet + nMore).fill(key), `${way} ${withHooks}`)
+                            let kindOf = (v) => v.constructor.name
+                            assert.deepEqual(globalThis.__rowinputSets.map(([k, v]) => [k, kindOf(v)]), Array(nSet).fill([key, kindOf(mkCols()[key])]), `${way} ${withHooks}`)
                             let r = await rowOf('rinot', id2)
                             assert.deepEqual({
                                 ...(r.str === null ? {} : { str: r.str }),
@@ -1393,6 +1417,28 @@ export function defineRowInputSuites(label, getOpt) {
                 })
 
             }
+
+            it('STRING.BINARY、CHAR.BINARY欄有setter者: 給Buffer以外之位元組值者先以所給之值、再以Buffer執行, 存入所指之位元組; 給Buffer者不多執行', async function() {
+                let { w, cs } = ws.risbi
+                for (let [way, [name, first, nSet]] of Object.entries(RUNS)) {
+                    for (let col of ['sbi', 'cbi']) {
+                        for (let mkValue of [() => new Uint8Array([1, 2, 3, 4]), () => new Uint8Array([1, 2, 3, 4]).buffer, () => Buffer.from([1, 2, 3, 4])]) {
+                            let id = newId()
+                            if (first !== null) {
+                                await w.insert({ id, ...(first === 'same' ? { [col]: mkValue() } : {}) }, cs)
+                            }
+                            globalThis.__rowinputSets = []
+                            let r = await w[name]([{ id, [col]: mkValue() }], cs)
+                            if (way === 'save同值') {
+                                assert.equal(r[0].nModified, 0)
+                            }
+                            let kind = mkValue().constructor.name
+                            assert.deepEqual(globalThis.__rowinputSets.map(([k, v]) => [k, v.constructor.name]), [...(kind === 'Buffer' ? [] : [[col, kind]]), ...Array(nSet).fill([col, 'Buffer'])], `${way} ${col} ${kind}`)
+                            assert.equal((await rowOf('risbi', id))[col].toString('hex'), '01020304', `${way} ${col} ${kind}`)
+                        }
+                    }
+                }
+            })
 
             it('未給之欄, 其預設值為位元組值者: save更新他欄照常寫入, 該欄保留現值; 新增時會存入該欄故拒絕', async function() {
                 let { w, cs } = ws.rinot
@@ -1773,6 +1819,106 @@ export function defineRowInputSuites(label, getOpt) {
                         await w[name]([{ id, jso: Object.assign(new Blob(['a']), { toJSON: () => ({ n: 1 }) }) }], cs)
                         assert.deepEqual(JSON.parse((await rowOf('ribin', id)).jso), { n: 1 }, name)
                     }
+                })
+
+                it('JSON欄之Blob自帶toJSON而不合該欄之驗證者, 以該驗證之錯誤交出', async function() {
+                    //此種Blob可存入, 故其驗證錯誤不得換成「不可存入」
+                    let { w, cs, md } = ws.ribin
+                    let v = () => Object.assign(new Blob(['a']), { toJSON: () => ({ n: 1 }) })
+                    md.prototype.validators.jso = {
+                        isFit: () => {
+                            throw new Error('not fit')
+                        },
+                    }
+                    try {
+                        assert.deepEqual(await settle(w.insert({ id: newId(), jso: v() }, cs)), { err: 'Validation error: not fit' })
+                        assert.equal((await w.save({ id: newId(), jso: v() }, cs))[0].err, 'Validation error: not fit')
+                    }
+                    finally {
+                        delete md.prototype.validators.jso
+                    }
+                })
+            }
+
+            for (let col of ['str', 'txt', 'num', 'dec', 'dat', 'dao', 'boo', 'blo', 'sbi', ...(isSqlite ? ['jso'] : [])]) {
+
+                it(`由非Blob之輸入經setter設入${col}之Blob: insert、insertBulk整批reject而未寫入; save之新增與更新該筆ok為0, 該列不變, 同批其他筆照常`, async function() {
+                    let { w, cs } = ws.riblb
+                    let mk = () => [col, Object.assign(new Blob(['a']), col === 'jso' ? {} : { toJSON: () => 'a' })]
+                    let n0 = await count('riblb')
+                    for (let name of ['insert', 'insertBulk']) {
+                        for (let useNull of [false, true]) { //同批他列之該欄有值與否
+                            evs = []
+                            assert.deepEqual(await settle(w[name]([{ id: newId(), ...(useNull ? { [col]: null } : {}) }, { id: newId(), mk: mk() }], cs)), { err: msgOf(1, col) }, name)
+                            assert.deepEqual(evs, [{ ev: 'error', mode: name, err: msgOf(1, col) }], name)
+                        }
+                    }
+                    assert.equal(await count('riblb'), n0)
+                    let [a, b] = [newId(), newId()]
+                    await w.insert({ id: b, [col === 'num' ? 'str' : 'num']: 1 }, cs)
+                    let r0 = await rowOf('riblb', b)
+                    evs = []
+                    let rs = await w.save([{ id: a }, { id: b, mk: mk() }, { id: newId(), mk: mk() }], cs)
+                    assert.deepEqual(rs.map((v) => [v.ok, v.err]), [[1, undefined], [0, msgOf(1, col)], [0, msgOf(2, col)]])
+                    assert.deepEqual(errs(), [msgOf(1, col), msgOf(2, col)])
+                    assert.deepEqual(await rowOf('riblb', b), r0)
+                    assert.equal(await count('riblb'), n0 + 2)
+                })
+
+            }
+
+            it('預設值為Blob者: 新增時拒絕; save更新他欄照常寫入而該欄保留現值', async function() {
+                let { w, cs } = ws.riblb
+                let id = newId()
+                await w.insert({ id, num: 1, blo: Buffer.from([7]) }, cs)
+                globalThis.__rowinputNote = new Blob(['a'])
+                try {
+                    let n0 = await count('riblb')
+                    for (let name of ['insert', 'insertBulk', 'save']) {
+                        let r = await settle(w[name]([{ id: newId(), num: 1 }], cs))
+                        assert.equal(name === 'save' ? r.v[0].err : r.err, msgOf(0, 'blo'), name)
+                    }
+                    assert.equal(await count('riblb'), n0)
+                    assert.deepEqual(await w.save({ id, num: 2 }, cs), [{ n: 1, nInserted: 0, nModified: 1, ok: 1 }])
+                }
+                finally {
+                    globalThis.__rowinputNote = null
+                }
+                let r = await rowOf('riblb', id)
+                assert.deepEqual([r.num, r.blo.toString('hex')], [2, '07'])
+            })
+
+            if (isSqlite) {
+                it('JSON欄之預設值為Blob者拒絕, 自帶toJSON者存其內容', async function() {
+                    let { w, cs } = ws.riblb
+                    try {
+                        for (let name of ['insert', 'insertBulk', 'save']) {
+                            globalThis.__rowinputJson = new Blob(['a'])
+                            let r = await settle(w[name]([{ id: newId(), num: 1 }], cs))
+                            assert.equal(name === 'save' ? r.v[0].err : r.err, msgOf(0, 'jso'), name)
+                            globalThis.__rowinputJson = Object.assign(new Blob(['a']), { toJSON: () => ({ n: 1 }) })
+                            let id = newId()
+                            await w[name]([{ id, num: 1 }], cs)
+                            assert.deepEqual(JSON.parse((await rowOf('riblb', id)).jso), { n: 1 }, name)
+                        }
+                    }
+                    finally {
+                        globalThis.__rowinputJson = null
+                    }
+                })
+
+                it('由setter、hook設入JSON欄之Blob自帶toJSON者存其內容', async function() {
+                    let { w, cs, md } = ws.riblb
+                    let mkV = () => Object.assign(new Blob(['a']), { toJSON: () => ({ n: 1 }) })
+                    for (let [name, hook] of [['insert', 'beforeCreate'], ['insertBulk', 'beforeBulkCreate'], ['save', 'beforeCreate']]) {
+                        let [a, b] = [newId(), newId()]
+                        await w[name]([{ id: a, mk: ['jso', mkV()] }], cs)
+                        await withHook(md, hook, (x) => [].concat(x).forEach((ins) => ins.set('jso', mkV())), () => w[name]([{ id: b }], cs))
+                        for (let id of [a, b]) {
+                            assert.deepEqual(JSON.parse((await rowOf('riblb', id)).jso), { n: 1 }, name)
+                        }
+                    }
+                    assert.deepEqual(errs(), [])
                 })
             }
 

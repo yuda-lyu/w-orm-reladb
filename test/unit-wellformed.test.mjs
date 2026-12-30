@@ -5,7 +5,7 @@ import { normPk, chkPkWf, chkWf } from '../src/cvFind.mjs'
 import cvStrCases from 'wsemi/src/_cvOrmStrCases.mjs'
 
 
-//字串良構之純函數與建構設定測試(不連線, CLAUDE_rulebook.md之R13)
+//字串良構之純函數與建構設定測試(不連線, sgud/rule/rulebook_str.md之R13)
 //規格句(dspec〈一之三〉9.): 主鍵不得含孤立代理碼元或NUL, 寫入資料之字串值與鍵名不得含孤立代理碼元(值之NUL不拒), opt.db/opt.cl/opt.url(路徑承載者)含孤立代理碼元者建構時throw;
 //訊息為固定詞彙且不回顯值: invalid id: <原因> at [data[<k>].<主鍵欄>]、invalid data: <原因> at [data[<k>].<路徑>]、invalid opt.<名>: <原因>
 //案例表(wsemi之_cvOrmStrCases.mjs)之形態表forms供逐形態斷言; 對公開API之逐案執行見api-wellformed.mjs(sqlite與mssql)
