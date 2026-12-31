@@ -49,6 +49,8 @@ import hasRows, { isRow } from './hasRows.mjs'
 import copyRows, { chkRows } from './copyRows.mjs'
 import cvBytes, { isBlobAt, isBytes, isNoBytesCol, toStored } from './cvBytes.mjs'
 import fixWriteSql, { WRITE, BytesErr, keepBlobDefaults } from './fixWriteSql.mjs'
+import setLimits, { getLimitOpts, isTimeout, isConnCut, toCanceled } from './setLimits.mjs'
+import { omitGen, learnGen } from './genCols.mjs'
 import { ownErr, isOwnErr } from './ownErr.mjs'
 import { chkOpt, getLoc } from './chkStoreOpt.mjs'
 import chkFileName from './chkFileName.mjs'
@@ -209,14 +211,14 @@ let fixEmptyBinary = (options, query) => {
  * 修前讀得繼承值即視為已帶而寫入、更新或刪除該值所指之列。自有可列舉者不變(含自有存取器於複製階段轉為資料屬性、自有主鍵遮蔽原型上之同名屬性)；非主鍵欄之繼承欄位於新增與更新皆不寫入(save之更新亦只比對與寫入自有可列舉之欄位)；selectByPk收純量，不適用
  *
  * 注意: 讀取即拋錯之輸入(第557項, R23): 已撤銷之Proxy、Symbol.toStringTag或ownKeys陷阱拋錯之物件、成員為存取器而拋錯者，經wsemi之chkReadable分辨後依原失敗通道拒絕，訊息為固定詞彙invalid <名稱>: must be a readable value(不含原例外文字)：
- * 建構之opt與其成員(opt.url、db、cl、fdModels、modelType、pk、storage、autoGenPk、useStable、useEncryption、logging)同步throw(invalid opt、invalid opt.<成員>)，不被當成未給而改用預設；
+ * 建構之opt與其成員(opt.url、db、cl、fdModels、modelType、pk、storage、autoGenPk、useStable、useEncryption、connectTimeoutMs、queryTimeoutMs、logging)同步throw(invalid opt、invalid opt.<成員>)，不被當成未給而改用預設；
  * 七函數之option(invalid option、invalid option.<成員>)、data(invalid data)、selectByPk之pk(invalid pk)為reject，error事件恰一次且data為null，不連線、不寫入；genModelsByDB之option與genModelsByTabs之fd、tabs、opt同步throw。
  * 可讀而型別不符者行為不變(建構用預設，決定儲存位置之設定除外、data為5/字串/null/{}/[]回空結果、selectByPk回null)；data內之id屬性、列之成員或陣列元素本身為不可讀之值(或無法複製者，如原型為null之Date、過深之巢狀)於複製階段即失敗，
  * 與data本身不可讀同一通道與詞彙(invalid data: must be a readable value，reject且error事件恰一次、data為null，資料庫不變；複製處不分辨頂層或巢狀、不可讀或無法複製)。
  * 只看自有可列舉之欄位，原型上之存取器不執行，其會拋錯者不影響操作(R44)
  *
  * 注意: 建構時opt只讀不寫(第1204項, V9)：不新增、不改動、不刪除呼叫端opt之任何鍵(凍結、封存、禁止擴充、只有getter之鍵與Proxy之set陷阱皆不影響建構)；各鍵恰讀取一次(存取器不被多讀)，
- * 業務鍵(url至useEncryption)先於診斷選項(logDetail、funLog)讀取(V11)
+ * 業務鍵(url至queryTimeoutMs)先於診斷選項(logDetail、funLog)讀取(V11)
  *
  * 注意: sqlite加密(opt.useEncryption)之PRAGMA key為opt.url內之帳號與密碼解碼後之值，含單引號時，以兩個單引號轉義(第1204項, RD4)，不再使指令斷裂
  *
@@ -237,6 +239,15 @@ let fixEmptyBinary = (options, query) => {
  * 注意: opt.useStable為true時，model之hook、setter、驗證函數內不得等待本套件任何物件之函數(select、save等)：佇列一次執行一件，該函數須等目前之操作結束，目前之操作又等該hook，兩者皆不會完成。
  * hook內須查詢或寫入資料庫者，以hook所得之options.transaction直接使用sequelize之model；不等待其結果者(如於change訂閱函數內呼叫select)不受影響
  *
+ * 注意: 除sqlite外各等待皆有上限(R49)，屬建立該實例時之設定，option.instance與option.transaction由他物件建立者亦依其設定：
+ * 1. 逾時而錯誤之code為'TIMEOUT'者(訊息connection timeout、pool timeout、query timeout、commit timeout)為本套件不再等候。connection timeout與pool timeout者該句未送出；query timeout與commit timeout者寫入之結果不明，須先查資料庫再決定是否重送
+ * 2. 逾時而為驅動或資料庫之原錯誤者(mssql之err.parent.code為'ETIMEOUT'、postgres為'57014')，該句確定未生效，可重送
+ * 3. mssql之驅動不能證明被取消之寫入未生效，故單句寫入逾時亦為query timeout；insert多筆與insertBulk已回滾者確定未生效，為驅動之原錯誤
+ * 4. save與del逐筆進行，某筆逾時者該筆ok為0且err為其訊息，其餘各筆照常；無法再取得連線者，或於呼叫端之交易內連線已中斷者，整批reject
+ * 5. mysql與mariadb只有連線與連線池之上限(驅動未隨本套件安裝，未實測)；genModelsByDB不使用此二選項，依驅動之預設
+ *
+ * 注意: sqlite之生成欄(GENERATED ALWAYS AS)由資料庫計算(R50)，insert、insertBulk、save之數據帶有該欄者略去該欄而照常寫入，不報錯，故讀回之列修改後可直接再存；mssql之計算欄與postgres之生成欄不略去，由資料庫拒絕
+ *
  * @class
  * @param {Object} [opt={}] 輸入設定物件，undefined與null為未給，給了而不是物件者建構時拋出Error('invalid opt: must be an object')，預設{}
  * @param {String} [opt.url='mssql://username:password@localhost:1433'] 輸入連接資料庫字串，資料庫可選'mssql'、'sqlite'、'mysql'、'mariadb'、'postgres'，undefined與null為未給，給了而不是有內容之字串者建構時拋出Error('invalid opt.url: must be a non-empty string')，預設'mssql://username:password@localhost:1433'。埠號須為1至65535之整數(sqlite不檢)。帳號與密碼各以百分比編碼書寫(即encodeURIComponent(帳號)、encodeURIComponent(密碼)；純英數者不變)，本套件解碼後使用，主機與埠不解碼：密碼含@、:、/等字元者須編碼，含%者寫為%25；無法解碼、解碼後含NUL、帳號密碼與主機之間以外另有@(加密之sqlite無主機，故不得有@)、或資料庫種類之後另有://者，建構時拋出Error(訊息前綴invalid username or password in opt.url)。未加密之sqlite不使用帳密，不檢亦不解碼，寫為'sqlite://'即可(R36)。格式不合者建構時拋出Error(訊息前綴如invalid host in opt.url、invalid port in opt.url)，訊息內回顯之url只含scheme：scheme為上列五者之一時為'<scheme>://***'，其餘(含無://者)整段為***，不回顯主機、帳號與密碼(wsemi之maskDiagUrl)
@@ -252,6 +263,8 @@ let fixEmptyBinary = (options, query) => {
  * @param {String} [opt.pk='id'] 輸入數據主鍵字串，預設'id'
  * @param {Boolean} [opt.autoGenPk=true] 輸入若數據pk(id)欄位沒給時則自動給予隨機uuid，型別為布林值，預設true。[沒給]只有undefined、null、空字串(含鍵不存在)，以及主鍵欄為繼承(原型鏈上)或自有不可列舉者(R25，主鍵只認自有可列舉之資料屬性)；給了而非字串或有限數字之主鍵一律拒絕而不自動產生(R22)
  * @param {Boolean} [opt.useStable=true] 輸入是否使用穩定模式，使用佇列管理同時只能進行一種操作故會犧牲效能，sqlite需開啟穩定模式才不會有非預期錯誤，型別為布林值，預設true。佇列為同一行程內全部實例共用，createStorage亦經佇列；init、genTransaction、genModelsByDB、genModelsByTabs不經佇列
+ * @param {Integer} [opt.connectTimeoutMs=30000] 輸入建立連線(含登入)之上限毫秒數，可為1至2147483647之整數或其數字字串，預設30000。其他值(0、null、Infinity、小數、負數等)視為未給而用預設，不表示無上限。sqlite沒有作用
+ * @param {Integer} [opt.queryTimeoutMs=300000] 輸入每一句sql之上限毫秒數，為每句而非整個呼叫，可為1至2147483647之整數或其數字字串，預設300000。其他值視為未給而用預設，不表示無上限。sqlite、mysql、mariadb沒有作用
  * @returns {Object} 回傳操作資料庫物件，各事件功能詳見說明
  */
 function WOrmReladb(opt = {}) {
@@ -263,7 +276,7 @@ function WOrmReladb(opt = {}) {
 
 
     //optIn, 呼叫端所給之opt只讀不寫(第1204項V9): 各鍵恰讀一次(含存取器, V11), 結果寫入本套件自有之物件opt(本函數內與各函數所用之opt皆為此快照), 不新增、不改動、不刪除呼叫端opt之任何鍵
-    //(凍結、封存、禁止擴充、只有getter之鍵與Proxy之set陷阱皆不影響建構); 讀取順序: 業務鍵(url至useEncryption)先於診斷選項(logDetail、funLog, 見mergeOptLog之呼叫處)
+    //(凍結、封存、禁止擴充、只有getter之鍵與Proxy之set陷阱皆不影響建構); 讀取順序: 業務鍵(url至queryTimeoutMs)先於診斷選項(logDetail、funLog, 見mergeOptLog之呼叫處)
     //opt給了而不是物件者拒絕, null同undefined為未給(R40)
     chkOpt(opt)
     let optIn = opt ?? {}
@@ -299,6 +312,12 @@ function WOrmReladb(opt = {}) {
 
     let storageRaw = opt.storage //呼叫端所給之形式(相對路徑等), 供診斷輸出之秘密(儲存路徑)使用與sqlite之拒收判斷(R20); opt.storage於dialect確定後才path.resolve
     opt.useEncryption = pickOpt(optIn, 'useEncryption', isbol, false)
+
+
+    //各等待之上限(R49): 無效者(0、null、Infinity、小數等)用預設, 不表示無上限; sqlite沒有作用
+    let isMs = (v) => iseint(v, { use: 'timer', min: 1 })
+    opt.connectTimeoutMs = Number(pickOpt(optIn, 'connectTimeoutMs', isMs, 30000))
+    opt.queryTimeoutMs = Number(pickOpt(optIn, 'queryTimeoutMs', isMs, 300000))
 
 
     //ee, 採wsemi之evem(即eventemitter3), 其於'error'無監聽者時僅回傳false而不拋出,
@@ -826,11 +845,18 @@ function WOrmReladb(opt = {}) {
         let nTry = 3
 
         for (let i = 1; ; i++) {
+            let vSend = omitGen(md, v)
             try {
-                await md.create(v, { ...setting, [WRITE]: md })
+                await md.create(vSend, { ...setting, [WRITE]: md })
                 return true
             }
             catch (err) {
+
+                //check, 數據帶有sqlite之生成欄者略去後重做, 不計入次數(R50)
+                if (learnGen(md, [vSend], err)) {
+                    i--
+                    continue
+                }
 
                 //check, 非約束衝突者往外拋
                 if (!isErrOf(err, Sequelize.UniqueConstraintError)) {
@@ -1167,6 +1193,7 @@ function WOrmReladb(opt = {}) {
                     }
                     else if (!t.finished) {
                         await t.rollback()
+                        err = toCanceled(err) //已回復者確定未生效(R49)
                     }
                 }
                 catch (e) {
@@ -1263,12 +1290,19 @@ function WOrmReladb(opt = {}) {
      * 註: 依T4之判別原則，錯誤只影響該筆資料者為逐筆失敗，影響後續所有筆數者為整批性錯誤；
      * 連線層錯誤屬後者，故於逐筆函數內攔得時須往外拋而不得降為該筆ok為0
      * 註: 連線管理器關閉後所拋者為原生Error而非sequelize之ConnectionError，故另以訊息辨識
+     * 註: 每句逾時而連線已中斷者，於呼叫端所給之交易內屬整批性錯誤：該交易隨連線作廢，先前各筆亦不會生效；未給交易者其餘各筆另取連線，仍為逐筆失敗(R49)
      *
      * @ignore
      * @param {Error} err 輸入錯誤物件
+     * @param {Object|null} transaction 輸入呼叫端所給之交易物件，無則null
      * @returns {Boolean} 回傳是否為整批性錯誤布林值
      */
-    function isBatchLevelError(err) {
+    function isBatchLevelError(err, transaction) {
+
+        //check, 交易已隨連線作廢
+        if (transaction !== null && isConnCut(err)) {
+            return true
+        }
 
         //check, sequelize之連線層錯誤家族
         if (isErrOf(err, Sequelize.ConnectionError)) {
@@ -1554,10 +1588,10 @@ function WOrmReladb(opt = {}) {
             // pool: {
             //     max: 20,
             //     min: 0,
-            //     acquire: 30000, //The maximum time, in milliseconds, that pool will try to get connection before throwing error
             //     idle: 10000 //The maximum time, in milliseconds, that a connection can be idle before being released.
             // },
             //sync: { force: true }, //強制同步
+            ...getLimitOpts(dialect, opt.connectTimeoutMs, opt.queryTimeoutMs), //dialectOptions與pool, 只含逾時之設定
         }
         if (opt.useEncryption && dialect === 'sqlite') {
             optSeq.dialectModulePath = '@journeyapps/sqlcipher' //sqlite加密版
@@ -1574,6 +1608,9 @@ function WOrmReladb(opt = {}) {
         try {
             sq = new Sequelize(opt.db, username, password, optSeq)
             fixWriteSql(sq, dialect)
+            if (dialect !== 'sqlite') {
+                setLimits(sq, dialect, opt.connectTimeoutMs, opt.queryTimeoutMs, (err) => diagCloseFailed('disconnect', err))
+            }
             if (dialect === 'mssql') {
                 sq.addHook('beforeQuery', fixEmptyBinary)
             }
@@ -1595,7 +1632,7 @@ function WOrmReladb(opt = {}) {
             //check, model檔存在而載入失敗者, 與model已載入而建表失敗者, 各有訊息(R45): 檔案已有, 不應叫使用端去產生
             if (r.state === 'error' && at === 'sync') {
                 diag('can not create table', { cl: opt.cl, ...diag.brief(r.msg) }, () => r)
-                err = `can not create table: ${opt.cl}`
+                err = isTimeout(r.msg) ? outErr(r.msg, null) : `can not create table: ${opt.cl}` //逾時者交出該錯誤, 令呼叫端得以分辨(R49)
             }
             else if (r.state === 'error') {
                 diag('can not import model', { cl: opt.cl, ...diag.brief(r.msg) }, () => r)
@@ -1743,7 +1780,7 @@ function WOrmReladb(opt = {}) {
                 t = await sq.transaction() //使用Unmanaged transaction (then-callback)
             }
             catch (err) {
-                throw diag.err(err) //開啟交易失敗(連線等)為外來值(R-DIAG); 'invalid sequelize'為本套件之固定詞彙, 不經遮罩
+                throw outErr(err, null) //開啟交易失敗(連線等)為外來值(R-DIAG); 本套件之逾時錯誤與'invalid sequelize'為固定詞彙, 不經遮罩
             }
             // t.afterCommit(() => {
             //     console.log('afterCommit')
@@ -2423,8 +2460,12 @@ function WOrmReladb(opt = {}) {
 
             //ins, bulkCreate未加任何跳過選項, 故任一筆撞主鍵即整句失敗, 同批重複主鍵亦於此被偵測為衝突; 不得經createOne(會略過主鍵已存在者)
             let ins = (st) => {
-                return md.bulkCreate(map(data, dropUndef), { ...st, [WRITE]: md })
+                let rows = map(data, (v) => omitGen(md, dropUndef(v)))
+                return md.bulkCreate(rows, { ...st, [WRITE]: md })
                     .catch((err) => {
+                        if (learnGen(md, rows, err)) {
+                            return ins(st) //略去sqlite之生成欄後重做(R50)
+                        }
                         throw cvBytesErr(md, err, getInd)
                     })
             }
@@ -2609,6 +2650,9 @@ function WOrmReladb(opt = {}) {
 
             try {
 
+                //omitGen, 須先於內容是否相同之判斷: 只有生成欄與現值不同者為沒有改動(R50)
+                vOwn = omitGen(md, vOwn)
+
                 //預讀, 供判斷內容是否相同之快速路徑, 其結果不用於決定寫入內容
                 let _v = await md.findOne(settingRead)
 
@@ -2675,8 +2719,14 @@ function WOrmReladb(opt = {}) {
             catch (err) {
 
                 //check, 連線層錯誤影響後續所有筆數, 依T4屬整批性錯誤, 往外拋而不降為本筆ok為0
-                if (isBatchLevelError(err)) {
+                if (isBatchLevelError(err, transaction)) {
                     throw err
+                }
+
+                //check, 數據帶有sqlite之生成欄者略去後重做, 不計入次數(R50)
+                if (learnGen(md, [vOwn], err)) {
+                    i--
+                    continue
                 }
 
                 //其餘錯誤視為本筆失敗, 不中斷整批, 由呼叫端以ok與err判讀; err為後端之外來值, 建立時即由getRowErr經diag.mask(R-DIAG), 令回傳值與error事件同源
@@ -3087,7 +3137,7 @@ function WOrmReladb(opt = {}) {
                     .catch((err) => {
 
                         //check, 連線層錯誤影響後續所有筆數, 依T4屬整批性錯誤, 往外拋而不降為本筆ok為0
-                        if (isBatchLevelError(err)) {
+                        if (isBatchLevelError(err, transaction)) {
                             throw err
                         }
 
@@ -3327,6 +3377,8 @@ function WOrmReladb(opt = {}) {
      *
      * 表名不可作為檔名(wsemi之isFileName判定：含路徑分隔字元、為.或..、含NUL，Windows另含<>:"|?*與控制字元，或為空)者，w-auto-sequelize 1.0.118起整批reject固定字串invalid table name: not usable as a file name (m of n tables, first at index i), no model file written(不含該表名，只以筆數與序號定位)，先於建立輸出資料夾、不寫任何檔；
      * 寫入models檔之表名與欄名由w-auto-sequelize轉為字串字面值，含引號、反斜線、換行等字元者不再使整個檔案無法載入(本函數不改其產出)
+     *
+     * opt.connectTimeoutMs與opt.queryTimeoutMs不適用於本函數：連線由w-auto-sequelize建立，等待之上限依驅動之預設(mssql為連線15秒、每句15秒；postgres為無上限)
      *
      * 診斷輸出(sql紀錄與建表、外鍵查詢失敗)經本套件單一出口：預設承接建構時之opt.logging、opt.logDetail、opt.funLog，標籤加前綴'genModelsByDB '(如'genModelsByDB sql'、'genModelsByDB tables catch')，option內給予者(型別正確)覆寫單次呼叫；連線字串、帳號、密碼與sqlite檔案路徑(含opt.url、option.username、option.password、option.storage)於細節皆以***遮罩
      *

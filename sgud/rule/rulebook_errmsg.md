@@ -16,7 +16,7 @@
 
 ## R18 連線於空檔被中斷:不使行程終止(第 209 項,2026-10-31;查證不屬實,未改 `src` 行為,只加守則測試與文件)
 
-- **規則**:連線被後端或網路於**空檔**(連線完成後、無進行中語句;含 `genTransaction` 開啟交易後等下一語句)中斷時,驅動於連線物件(EventEmitter)發 `error` 事件;無監聽者之 `error` 事件即未捕捉例外而使行程終止(同型缺陷之參照:w-orm-postgresql 1.0.40 第 162 項,該套件自建 `pg.Client` 而無監聽,確會崩潰)。本套件之要求:①`src/` 不自建驅動連線(盤點:`Grep "require\(|from '(tedious|sqlite3|pg|mysql2|mariadb)|new Sequelize|createConnection|new Connection" src/` 僅 `WOrmReladb.mjs` 之 `new Sequelize`〔`initSequelize`〕,w-auto-sequelize 亦只 `new Sequelize`);②行程存活依賴 sequelize 連線管理之永久 `error` 監聽;③該次操作以既有失敗通道(reject)回報,其後操作自連線池取得新連線;④不得在本套件新增自建之驅動連線而不掛監聽。
+- **規則**:連線被後端或網路於**空檔**(連線完成後、無進行中語句;含 `genTransaction` 開啟交易後等下一語句)中斷時,驅動於連線物件(EventEmitter)發 `error` 事件;無監聽者之 `error` 事件即未捕捉例外而使行程終止(同型缺陷之參照:w-orm-postgresql 1.0.40 第 162 項,該套件自建 `pg.Client` 而無監聽,確會崩潰)。本套件之要求:①`src/` 不自建驅動連線(盤點:`Grep "require\(|from '(tedious|sqlite3|pg|mysql2|mariadb)|new Sequelize|createConnection|new Connection" src/` 僅 `WOrmReladb.mjs` 之 `new Sequelize`〔`initSequelize`〕,w-auto-sequelize 亦只 `new Sequelize`);②行程存活依賴 sequelize 連線管理之永久 `error` 監聽;③該次操作以既有失敗通道(reject)回報,其後操作自連線池取得新連線;④不得在本套件新增自建之驅動連線而不掛監聽。2027-01-01 起 `src/setLimits.mjs` 以子類別取得 sequelize 所建之驅動連線物件,供逾時者中斷(R49),仍由 sequelize 建立與監聽。
 - **逐方言查證**(sequelize 6.37.1,2026-10-31;讀碼 + 真後端實測,`node_modules` 唯讀):
 
   | 方言 / 驅動(版本) | sequelize 之永久監聽 | 實測:空檔 / 交易閒置 / 語句進行中(行程離開碼) |

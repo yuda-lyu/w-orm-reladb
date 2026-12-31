@@ -17,6 +17,7 @@ import { defineCallSnapSuites } from './api-callsnap.mjs'
 import { defineConnErrSuites } from './api-connerr.mjs'
 import { defineTdsEncryptRealSuites } from './api-tdsencrypt-real.mjs'
 import { defineUrlCredRealSuites } from './api-urlcred-real.mjs'
+import { defineTimeoutRealSuites } from './api-timeout-real.mjs'
 
 
 //測試自行創建docker容器供MSSQL服務, 測試結束即銷毀, 故僅需環境已安裝docker
@@ -139,8 +140,7 @@ let stopContainer = async () => {
 }
 
 
-//countAdmin, 以sa長駐之連線查個數(語句須以n為欄名); 案中之等候一律用此而不用sqlcmd: docker exec於整機滿載時一次可逾15秒,
-//而被等候之語句以15秒為限(tedious預設), 查得時該語句已到期, 其後即永遠等不到
+//countAdmin, 以sa長駐之連線查個數(語句須以n為欄名); 案中之等候一律用此而不用sqlcmd: docker exec於整機滿載時一次可逾15秒
 let countAdmin = async (sql) => {
     let [rows] = await sqAdmin.query(sql)
     return rows[0].n
@@ -231,3 +231,4 @@ defineCallSnapSuites('mssql', getOpt)
 defineConnErrSuites('mssql', getOpt, { kill: killSessions, sleepSql: `WAITFOR DELAY '00:00:30'` })
 defineTdsEncryptRealSuites('mssql', getOpt, { encInfo, getDirect: () => ({ host: ctHost, port: ctPort, username: 'username', password: 'password', database: 'worm' }) })
 defineUrlCredRealSuites('mssql', getOpt, { getAdmin: () => ({ host: ctHost, port: ctPort, username: 'sa', password: saPassword }) })
+defineTimeoutRealSuites('mssql', getOpt)

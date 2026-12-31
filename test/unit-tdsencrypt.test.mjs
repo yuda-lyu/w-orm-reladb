@@ -2,13 +2,14 @@ import fs from 'fs'
 import path from 'path'
 import assert from 'assert'
 import { createRequire } from 'module'
+import { getLimitOpts } from '../src/setLimits.mjs'
 
 
 //rulebook R21(td01, 2026-11-09): MSSQL連線預設加密之依賴與站點盤點(不連線; 行為見api-tdsencrypt、api-mssql之api-tdsencrypt-real)
 //  R21-4 依賴: 已安裝之tedious與package.json宣告之下限皆不低於20.3.7(GHSA-wj7m-ffj3-574h之修正版; 之前於伺服器不協商加密時仍以明文送出登入封包)
 //  R21-5 預設選項之來源(升級哨): sequelize 6之mssql connection-manager只設trustServerCertificate:true、不設encrypt, tedious預設encrypt:true; 任一變動即須重新判斷本套件之預設是否仍加密
 //  R21-6 站點全集: src只有一處new Sequelize(WOrmReladb.mjs之initSequelize), 且src(含經w-auto-sequelize之genModelsByDB)不設定也不外露任何連線加密選項
-//        (不出現dialectOptions、encrypt、trustServerCertificate、tedious); 判定式附負向對照(證明掃描不空轉)
+//        (不出現encrypt、trustServerCertificate、tedious; dialectOptions只於setLimits.mjs之getLimitOpts, 其鍵只有逾時之設定〔R49〕); 判定式附負向對照(證明掃描不空轉)
 //註: 測試設定(測試檔)若須對驅動顯式encrypt:false, 僅限對照案或不支援加密之後端, 並於該處註明原因(見R21-8之測試檔盤點)
 
 
@@ -106,12 +107,23 @@ describe('MSSQL連線預設加密之依賴與站點盤點(R21)', function() {
             assert.ok(sites[0].indexOf('WOrmReladb.mjs:') === 0, sites[0])
         })
 
-        it('src之程式碼不出現dialectOptions、encrypt、trustServerCertificate、tedious(不設定、不外露、不直接建立驅動連線)', function() {
+        it('src之程式碼不出現encrypt、trustServerCertificate、tedious(不設定、不外露、不直接建立驅動連線); dialectOptions只由getLimitOpts給, 其鍵只有逾時之設定', function() {
             let bads = []
             for (let f of srcFiles) {
-                hits(src(`./src/${f}`)).forEach((h) => bads.push(`${f}:${h}`))
+                let lines = src(`./src/${f}`)
+                if (f === 'setLimits.mjs') {
+                    lines = lines.map((l) => l.replace(/\bdialectOptions\b/g, ''))
+                }
+                hits(lines).forEach((h) => bads.push(`${f}:${h}`))
             }
             assert.deepStrictEqual(bads, [])
+            //getLimitOpts, 其回傳展開於new Sequelize之設定, 故全部鍵皆列明
+            let ks = (o) => Object.entries(o).flatMap(([k, v]) => (typeof v === 'object' ? ks(v).map((x) => `${k}.${x}`) : [k]))
+            assert.deepStrictEqual(ks(getLimitOpts('mssql', 1, 2)), ['dialectOptions.options.connectTimeout', 'dialectOptions.options.requestTimeout', 'dialectOptions.options.cancelTimeout', 'pool.acquire'])
+            assert.deepStrictEqual(ks(getLimitOpts('postgres', 1, 2)), ['dialectOptions.statement_timeout', 'pool.acquire'])
+            assert.deepStrictEqual(ks(getLimitOpts('mysql', 1, 2)), ['dialectOptions.connectTimeout', 'pool.acquire'])
+            assert.deepStrictEqual(ks(getLimitOpts('mariadb', 1, 2)), ['dialectOptions.connectTimeout', 'pool.acquire'])
+            assert.deepStrictEqual(getLimitOpts('sqlite', 1, 2), {})
         })
 
         it('genModelsByDB所經之w-auto-sequelize(已安裝版本): new Sequelize只有一處, 其程式碼不設定連線加密選項', function() {

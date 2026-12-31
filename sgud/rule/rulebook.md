@@ -24,6 +24,7 @@
 | `rulebook_row.md` | 一批之列、`[{}]`、沒有資料、同批同主鍵(R37);值為 `undefined` 之欄、`save` 之內容相同與欄之取代(R38);`BLOB` 欄之位元組值與 `Blob`(R39) |
 | `rulebook_model.md` | model 檔、發布產物與建構設定 |
 | `rulebook_conn.md` | 儲存位置與連線設定:`opt.storage` 之拒收(R20)、mssql 預設加密(R21)、`opt.url` 帳密之編碼(R36)、決定儲存位置之設定給了而無效者拒絕(R40)、每次初始化各自持有實例(R43) |
+| `rulebook_limit.md` | 等待資料庫之各步之上限:`opt.connectTimeoutMs`、`opt.queryTimeoutMs`,逾時之錯誤與可否重送(R49) |
 | `rulebook_errmsg.md` | 錯誤管道、關閉守門、取訊息與逐筆 `err`(R7);連線於空檔被中斷(R18);sqlite 之 storage 無法開啟(R19);診斷與錯誤詞彙之收斂(R31);連線或認證失敗者不留開啟之連線(R47) |
 | `rulebook_diag.md` | 診斷輸出之單一出口與預設安全、`logDetail`、`funLog`、SQL 紀錄、`throwUrlErr`、`genModelsByDB`(R17、R17-1～R17-7) |
 | `rulebook_diag_wsemi.md` | 遮罩、摘要與出口之現行實作:改用 wsemi `getDiag`、`getDiagSecrets` 之宣告、處置判準與站點全集(R17-8);原始碼掃描之註解去除方式(R17-9) |
@@ -82,6 +83,8 @@
 | R46 | `opt.fdModels` 之解析時點、`genModelsByTabs` 之 `fd` | `rulebook_model.md` |
 | R47 | 連線或認證失敗者不留開啟之連線 | `rulebook_errmsg.md` |
 | R48 | `sqlite3` 為選用依賴 | `rulebook_model.md` |
+| R49 | 等待資料庫之各步皆有上限,逾時之錯誤說得出是否確定未生效 | `rulebook_limit.md` |
+| R50 | sqlite 之生成欄:寫入時略去數據所帶之值 | `rulebook_model.md` |
 
 ## 已知限制(文件化)
 
@@ -100,7 +103,7 @@
 - **hook 於交易之連線留有未 finalize 之陳述式,而呼叫端又在該次呼叫進行中關閉實例(R33)**:兩種誤用同時發生。hook 只留下陳述式而交易尚未結束者,該次呼叫未返回(七個函數實測,等 4 秒;1.1.103 亦然)。hook 另已提交最外層而得 `SQLITE_BUSY` 者,只有 `insert` 多筆與 `insertBulk` 未返回(1.1.103 之 `insert` 多筆會 reject,`insertBulk` 亦未返回),其餘照常返回;提交失敗之後才以該交易呼叫 `select`、`selectByPk` 者亦照常返回,關閉實例得 `SQLITE_BUSY`,陳述式 finalize 後再關閉一次即可。未返回者不處理。
 - **hook 所得之 `options.transaction` 不是呼叫端所給之物件(R33)**:不得以全等或 `id` 辨識該交易,寫在其上之自訂屬性不及於呼叫端之物件;hook 於呼叫進行中結束該交易者,其後 sequelize 之錯誤訊息所列為替身之 `id`。`insert` 單筆、`save`、`del`、`delAll`、`select`、`selectByPk` 為所給交易之替身,`afterCommit`、`commit`、`rollback` 與自訂屬性之讀取皆及於本體;`insert` 多筆與 `insertBulk` 為該次呼叫之 SAVEPOINT,於其上登記之 `afterCommit` 於該次呼叫返回前執行、呼叫端其後回復亦不撤回,`commit`、`rollback` 只及於該 SAVEPOINT,讀不到呼叫端設於交易上之自訂屬性。須待呼叫端提交者,於呼叫端自己之交易上登記 `afterCommit`。
 - **mysql、mariadb 之死結未實測**,不重做;失敗時整批已回復,呼叫端可自行重試。
-- **整批期間持有鎖(R33)**:他方寫入同一 sqlite 檔或 mssql 同範圍之列者須等候,逾驅動之上限即失敗(README〈Waiting limits〉);本套件不提供逾時選項,因各步皆有驅動之預設上限。
+- **整批期間持有鎖(R33)**:他方寫入同一 sqlite 檔或 mssql 同範圍之列者須等候,逾每句之上限即失敗(sqlite 約 6 秒;mssql 為 `opt.queryTimeoutMs`,R49;README〈Waiting limits〉)。
 - **呼叫端自給之 sqlite 交易提交失敗**:sequelize 不再處置該連線而鎖不放開,須由呼叫端關閉該實例。失敗之後仍以該交易呼叫 `select`、`selectByPk` 者,該次呼叫即關閉該連線(例外:其 `beforeFind` 等 hook 又以 `options.transaction` 開巢狀交易者,或該連線留有未 finalize 之陳述式者,於關閉實例時才關閉);五個寫入函數於入口拒絕而不處置,仍由關閉實例時關閉。
 - **model 之 hook 可能對同一列執行多次**(R32 之重試、R33 之整批重做)。
 - **INSERT 之後才執行之 hook 拋錯(R32)**:單筆 `insert` 不包交易,`afterCreate` 等拋錯者為 reject 而該列已寫入;該 hook 拋 `UniqueConstraintError` 者(多筆時亦同)會被當成主鍵已存在,該列留下而 `nInserted` 少計一筆。

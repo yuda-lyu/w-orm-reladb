@@ -155,7 +155,7 @@ describe('unit-insert-tx', function() {
 
     before(function() {
         fs.mkdirSync(FD, { recursive: true })
-        fs.writeFileSync(PG, 'module.exports = { types: { getTypeParser: function() {}, setTypeParser: function() {} } }\n', 'utf8')
+        fs.writeFileSync(PG, 'module.exports = { Client: class {}, types: { getTypeParser: function() {}, setTypeParser: function() {} } }\n', 'utf8')
         fs.writeFileSync(`${FD}/tins.js`, 'module.exports = function(sequelize, DataTypes) {\n    return sequelize.define(\'tins\', { id: { type: DataTypes.STRING, primaryKey: true } }, { tableName: \'tins\' })\n}\n', 'utf8')
     })
 

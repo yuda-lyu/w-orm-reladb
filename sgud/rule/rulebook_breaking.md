@@ -139,3 +139,20 @@
 | `sqlite3`(R48) | `dependencies` → `optionalDependencies`;以 `--omit=optional` 安裝者不再裝上 |
 
 不變:公開函數之名稱、引數與回傳形狀,事件之名稱與引數,`dateNoTz: 'floating'`,JSON 欄而自帶 `toJSON` 之 `Blob` 存其內容,EventTarget 之子類別為一般之類別實例。新增可匯入之檔 `src/chkFileName.mjs`(R40)。
+
+## 破壞性變更紀錄(2027-01-01,rt1554;適用於 1.1.110 之後之版本;R49、R50;R21、R45 補充)
+
+| 項目 | 改前 → 改後 |
+|---|---|
+| mssql 之每一句(R49) | 上限 15 秒 → 5 分鐘(`opt.queryTimeoutMs`) |
+| mssql 之連線(R49) | 上限 15 秒 → 30 秒(`opt.connectTimeoutMs`) |
+| postgres 之連線與每一句(R49) | 本套件不設上限 → 30 秒、5 分鐘;連線送出 `statement_timeout`,取代角色或資料庫所設者 |
+| mysql、mariadb 之連線(R49) | 驅動之預設 → 30 秒 |
+| 連線逾時之錯誤(R49) | 驅動之文字 → `connection timeout`,`code` 為 `'TIMEOUT'` |
+| 取連線池逾時之錯誤(R49) | `Operation timeout` → `pool timeout`,`code` 為 `'TIMEOUT'` |
+| mssql 之寫入逾時(R49) | 驅動之文字與 `ETIMEOUT` → `query timeout`、`commit timeout`,`code` 為 `'TIMEOUT'`(結果不明);多筆寫入已回滾者仍為驅動之錯誤 |
+| `createStorage` 逾時(R45-4、R49) | `can not create table: <cl>` → 該逾時錯誤 |
+| 重新執行 `genModelsByDB` 之模型檔(w-auto-sequelize 1.0.133) | 各欄之差異見 README〈Breaking changes〉;既有之模型檔不受影響 |
+| 上述模型檔之 sqlite 生成欄(R50) | 不在模型檔內 → `select` 回傳;寫入時略去所給之值 |
+
+不變:公開函數之名稱、引數與回傳形狀,事件之名稱與引數,未逾時之一切結果,sqlite 之等待。

@@ -161,7 +161,7 @@ describe('原始碼盤點(R17、R-DIAG-01)', function() {
         /* eslint-enable no-template-curly-in-string */
     })
 
-    it('reject與throw之站點全集: 外來值經diag.err(4處), 固定詞彙不包; 可經catch站點交出之本套件錯誤皆以ownErr/markOwnErr登記', function() {
+    it('reject與throw之站點全集: 外來值經diag.err(3處; genTransaction經outErr), 固定詞彙不包; 可經catch站點交出之本套件錯誤皆以ownErr/markOwnErr登記', function() {
         let lines = src('WOrmReladb.mjs')
         let rej = []
         let err = []
@@ -188,14 +188,14 @@ describe('原始碼盤點(R17、R-DIAG-01)', function() {
             'let r = diag.err(err)', //outErr
             'throw diag.err(errSeq)',
             'throw diag.err(err)',
-            'throw diag.err(err)',
         ].sort())
+        assert.deepStrictEqual(thr.filter((v) => v === 'outErr(').length, 1) //genTransaction: 本套件之逾時錯誤不經遮罩(R49)
         //throw new Error只留建構期之同步檢查(throwUrlErr、sqlite之opt.storage之NUL與:memory:〔chkStorageSqlite, R20, 第213項; genModelsByDB亦用之而改以ownErr重拋〕共2處〔opt名稱之檢核在chkStoreOpt.mjs, R40〕, 加opt容器與成員不可讀之3處〔readOpt之2、pickOpt之1, 第557項, R23; 第1204項V11由chkOptReadable併為pickOpt〕), 其餘本套件錯誤以ownErr登記; 其他throw為重拋(err、si.err, 與呼叫當下檢核條件所得之find.err)或diag.err;
         //cvBytesErr為insert、insertBulk之寫入處各1: 位元組值不可存入者為ownErr, 其他錯誤原樣重拋(R39)
         assert.deepStrictEqual(thr.filter((v) => v === 'new Error(').length, 5)
         assert.deepStrictEqual(thr.filter((v) => v === 'cvBytesErr(').length, 2)
         assert.strictEqual(lines.filter((v) => /return r === undefined \? err : ownErr\(/.test(v)).length, 1)
-        assert.ok(thr.every((v) => ['new Error(', 'ownErr(', 'diag.err(', 'err', 'si.err', 'find.err', 'cvBytesErr('].indexOf(v) >= 0), thr.join('|'))
+        assert.ok(thr.every((v) => ['new Error(', 'ownErr(', 'diag.err(', 'outErr(', 'err', 'si.err', 'find.err', 'cvBytesErr('].indexOf(v) >= 0), thr.join('|'))
         let cv = src('cvFind.mjs')
         assert.strictEqual(cv.filter((v) => /throw new Error\(/.test(v)).length, 0, 'cvFind之錯誤須以ownErr登記')
         assert.strictEqual(cv.filter((v) => /throw ownErr\(/.test(v)).length, 3)

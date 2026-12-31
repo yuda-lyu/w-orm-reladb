@@ -5,11 +5,11 @@ import wo from '../src/WOrmReladb.mjs'
 //第1204項(rd1204): 建構子不改寫呼叫端之opt(V9, dspec〈輸入參數之檢測機制〉)、各鍵只讀一次且診斷選項(logDetail、funLog)排在業務鍵之後(V11)
 //規格句:
 //  V9  建構後呼叫端之opt逐鍵(含描述子)與建構前相同: 不新增鍵、不改值、不改存取器; 凍結、封存、禁止擴充之opt、陷阱會拋錯之Proxy亦可建構(結果寫入本套件自有之物件)
-//  V11 opt之每一鍵於建構期間只讀取一次(含存取器之getter), 業務鍵(url、db、cl、fdModels、modelType、logging、pk、autoGenPk、useStable、storage、useEncryption)先讀, logDetail與funLog最後讀
+//  V11 opt之每一鍵於建構期間只讀取一次(含存取器之getter), 業務鍵(url、db、cl、fdModels、modelType、logging、pk、autoGenPk、useStable、storage、useEncryption、connectTimeoutMs、queryTimeoutMs)先讀, logDetail與funLog最後讀
 //  建構後之行為與修前相同(預設值之補齊、型別錯誤用預設、不可讀者同步throw固定詞彙)由既有之unit-readable等測試與各api測試維持
 
 let URL_ = 'sqlite://u:p@:'
-let BUSINESS = ['url', 'db', 'cl', 'fdModels', 'modelType', 'logging', 'pk', 'autoGenPk', 'useStable', 'storage', 'useEncryption']
+let BUSINESS = ['url', 'db', 'cl', 'fdModels', 'modelType', 'logging', 'pk', 'autoGenPk', 'useStable', 'storage', 'useEncryption', 'connectTimeoutMs', 'queryTimeoutMs']
 let DIAG = ['logDetail', 'funLog']
 
 //各鍵之合法值(逐筆相異, 看值即知其鍵)
@@ -25,12 +25,14 @@ let GOOD = {
     useStable: false,
     storage: './st_v.sqlite',
     useEncryption: false,
+    connectTimeoutMs: 1001,
+    queryTimeoutMs: '1002',
     logDetail: true,
     funLog: () => {},
 }
 
 //WRONG, 各鍵皆補預設而建構成功者: 決定儲存位置之鍵只有undefined、null為未給(給了而無效者拒絕, R40), 其餘鍵型別錯誤者用預設
-let WRONG = { url: URL_, db: null, cl: undefined, fdModels: null, modelType: {}, logging: 'yes', pk: 0, autoGenPk: 'x', useStable: 1, storage: null, useEncryption: 'y', logDetail: 'z', funLog: 5 }
+let WRONG = { url: URL_, db: null, cl: undefined, fdModels: null, modelType: {}, logging: 'yes', pk: 0, autoGenPk: 'x', useStable: 1, storage: null, useEncryption: 'y', connectTimeoutMs: 0, queryTimeoutMs: {}, logDetail: 'z', funLog: 5 }
 
 //快照: 全部自有鍵(含不可列舉與Symbol)與其描述子
 let snap = (o) => {

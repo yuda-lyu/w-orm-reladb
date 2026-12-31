@@ -46,7 +46,7 @@
   1. **檔案存在而載入失敗**(語法錯誤、定義函數拋錯、不合法之 JSON):訊息為 `can not import model: <cl>, failed to load <cl>.<類型>`,不叫使用端去產生 model,不含路徑與原錯誤文字;原錯誤只進診斷輸出(`can not import model`,R17)。
   2. **檔案不存在者訊息不變**(連線、同步失敗者見 4.)。區別由 `importModels` 之 `opt.onLoadErr` 告知:載入失敗且該路徑為檔案時,於 reject 之前呼叫;未給者(w-orm-mdb)行為不變。
   3. **同一行程內改寫 model 檔者,其後之操作用新定義**:`requireModel` 比對檔案內容與上次載入成功時所記者,不同即清除該檔之模組快取而重新載入,相同者沿用而不重複執行檔案;`json` 本即每次讀取,兩者一致。model 檔再以 `require` 載入之其他檔不追蹤(README 載明)。
-  4. **model 已載入而建表失敗**(無法連線、無法開啟資料庫檔、資料庫拒絕該語句;2026-12-31):`createStorage` 之訊息為 `can not create table: <cl>`,診斷標籤為 `can not create table`,原錯誤只進診斷輸出;不叫使用端去產生已有之檔。區別由 `importModels` 之 `opt.onSyncErr` 告知,於 reject 之前呼叫;未給者行為不變。
+  4. **model 已載入而建表失敗**(無法連線、無法開啟資料庫檔、資料庫拒絕該語句;2026-12-31):`createStorage` 之訊息為 `can not create table: <cl>`,診斷標籤為 `can not create table`,原錯誤只進診斷輸出(逾時者除外,交出該錯誤,R49);不叫使用端去產生已有之檔。區別由 `importModels` 之 `opt.onSyncErr` 告知,於 reject 之前呼叫;未給者行為不變。
 - **相容**:`requireModel(fn, sequelize, DataTypes)` 之簽章與路徑、`importModels` 之引數不變(w-orm-mdb 深層引用)。
 - **測試**:`test/api-modelload.test.mjs`。
 
@@ -66,3 +66,18 @@
   2. **沒有裝上而用到 sqlite 者,各函數 reject `Please install sqlite3 package manually`**(sequelize 所給);建構本身不載入驅動,不拋錯。已裝上而安裝腳本未執行者為 `Could not locate the bindings file`。兩者之補救寫於 README〈Installation〉。
   3. `src` 不得於頂層匯入 `sqlite3`,只由 sequelize 於建立實例時載入。
 - **測試**:`test/api-init.test.mjs`。
+
+## R50 sqlite 之生成欄:寫入時略去數據所帶之值(2027-01-01;rt1554)
+
+- **狀態**:已套(晚於 1.1.110)。
+- **成因**:`w-auto-sequelize` 1.0.133 起 `genModelsByDB` 所產之模型檔列出 sqlite 之生成欄(`GENERATED ALWAYS AS`),`select` 因而回傳該欄;把讀回之列改一欄再 `save`,即被資料庫以 `cannot UPDATE generated column` 拒絕。舊模型檔不列該欄,所給之值當作模型以外之欄而不寫,沒有此問題。
+- **規則**:
+  1. **`insert`、`insertBulk`、`save` 之數據帶有生成欄者略去該欄而照常寫入**,不報錯;值由資料庫計算。不改動呼叫端之數據,`change` 事件之數據為所給者。`save` 只給生成欄而與現值不同者為沒有改動(`nModified: 0`)。
+  2. **由資料庫拒絕時之訊息得知**(`SQLITE_ERROR: cannot INSERT into generated column "<欄>"` 與 `cannot UPDATE …`;全文比對),記於該 model 後重做,每次得知一欄;同一實例其後不再重做。**判定以該次實際送出之列為準,不看先前是否已得知**:同一實例上並行之呼叫可能在得知前皆已送出,各自重做。模型檔只以註解標示該欄,沒有可讀之標記;不另送查詢表結構之語句,故沒有生成欄或未給該欄者所送之語句不變。
+  3. **只略去數據所給之欄**:由 model 之 hook 或觸發器所寫者仍為資料庫之錯誤。略去後仍因該欄被拒者即屬此類(觸發器寫入他表之生成欄而本表有同名之一般欄位時,訊息相同),不記為生成欄,其後之寫入照常存入該值;至多重做一次。
+  4. **只限 sqlite**:mssql 之計算欄與 postgres 之生成欄,模型檔原即列出,寫入時由資料庫拒絕,行為不變。
+- **取捨**:另一作法為維持資料庫之錯誤並要求使用端自行去除該欄。不採,因重新產生模型檔即使原可運作之「讀回、修改、再存」失敗。
+- **單一擁有者**:`src/genCols.mjs`(`omitGen`、`learnGen`;拋出之值為讀取即拋錯者視為其他錯誤,原值照其通道交出,R7),由 `src/WOrmReladb.mjs` 之 `createOne`、`insertBulk`、`saveOne` 呼叫。
+- **盤點**:`rg -n "omitGen\(" src/WOrmReladb.mjs` → 3;`rg -n "learnGen\(" src/WOrmReladb.mjs` → 3。
+- **測試**:`test/api-gencols.test.mjs`(模型檔由 `genModelsByDB` 產生)。
+- **已知限制**:首次得知時該次寫入重做,model 之 hook 可能多執行一次(同 R32、R33 之重試)。

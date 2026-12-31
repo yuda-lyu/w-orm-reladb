@@ -22,7 +22,7 @@ An operator for relational database in nodejs.
 
 | 名稱 | 參數 | 說明 |
 | --- | --- | --- |
-| WOrmReladb | [opt], [opt.url], [opt.storage], [opt.useEncryption], [opt.db], [opt.cl], [opt.fdModels], [opt.modelType], [opt.logging], [opt.logDetail], [opt.funLog], [opt.pk], [opt.autoGenPk], [opt.useStable] | 操作關聯式資料庫 |
+| WOrmReladb | [opt], [opt.url], [opt.storage], [opt.useEncryption], [opt.db], [opt.cl], [opt.fdModels], [opt.modelType], [opt.logging], [opt.logDetail], [opt.funLog], [opt.pk], [opt.autoGenPk], [opt.useStable], [opt.connectTimeoutMs], [opt.queryTimeoutMs] | 操作關聯式資料庫 |
 
 <!-- wpt:api:end -->
 
@@ -2160,7 +2160,7 @@ The condition syntax was cut down to the whitelist above (series wide, issue "co
 | a column name outside `^[\p{L}_][\p{L}\p{M}\p{N}_]*$` (for example `p$x`) | accepted when the model listed that column | rejects: `unsupported column name` |
 | the same object repeated so that the condition expands exponentially | database error or the process ran out of memory | rejects: `condition is too large` |
 
-Known limit of `mssql`: SQL Server compiles a long chain of `<>` conditions on the same column in more than linear time (measured on SQL Server 2022: 998 conditions in a statement take well under a second, 1500 take about 2.4 s, 3000 about 10 s, 3992 about 25 s). The translation does not change this (a `$nin` list is expanded by SQL Server into the same chain), and the default `requestTimeout` of 15 s of the driver is reached at about 2800 conditions of that kind in one statement. Split such a condition into several calls of at most about a thousand conditions per statement.
+Known limit of `mssql`: SQL Server compiles a long chain of `<>` conditions on the same column in more than linear time (measured on SQL Server 2022: 998 conditions in a statement take well under a second, 1500 take about 2.4 s, 3000 about 10 s, 3992 about 25 s). The translation does not change this (a `$nin` list is expanded by SQL Server into the same chain), and such a statement ends like any other once it takes longer than `opt.queryTimeoutMs`. Split such a condition into several calls of at most about a thousand conditions per statement.
 
 `select(null, connState)` and `delAll(null)` style calls must become `select({}, connState)` / `delAll({})` (or no argument). The option `ctx.escape` of `cvFind` is no longer used (it was only needed by `$regex`) and is ignored. `ctx.dialect` is used for one thing: how many decimals a `DECIMAL` column without a precision takes (any number on `'sqlite'` and `'postgres'`; none on the others, and when it is not given).
 
@@ -2320,17 +2320,53 @@ Cross process was measured with 2 independent processes against the same 20 prim
 
 ### Waiting limits
 
-This package has no timeout option, because every wait already has a limit:
+Two options, in milliseconds, set how long a call waits for a server. They have no effect on `sqlite`.
 
-| Wait | Limit | Source |
+| Option | Default | What it limits |
 |---|---|---|
-| mssql, connecting | 15 seconds | measured: rejects with `Failed to connect to … in 15000ms` |
-| mssql, one statement | 15 seconds, and 5 more seconds for the cancellation before the connection is dropped | default of `tedious` |
-| waiting for a connection of the pool | 60 seconds | default of `sequelize` |
-| sqlite, the file is locked by another connection | about 6 seconds per statement | measured: rejects with `SQLITE_BUSY: database is locked` after `sequelize` has tried several times |
-| `mysql`, `mariadb`, `postgres` | not measured | the drivers are not installed with this package |
+| `opt.connectTimeoutMs` | `30000` | making one connection, login included |
+| `opt.queryTimeoutMs` | `300000` | one SQL statement, not the whole call. Waiting for a lock and receiving the rows count too |
 
-`save` and `del` work row by row: while a table or an sqlite file stays locked, each row waits for its own limit, so the total is a multiple of the number of rows (measured on sqlite: 3 rows, 19 seconds, each `ok: 0`). They do not stop at the first such row, because the lock may be released before the next one.
+An option takes a whole number from `1` to `2147483647`, or a string with such a number. Every other value, `0`, `null` and `Infinity` included, means the default; it does not mean "no limit". The options are read by the constructor. An instance made by `init()` and a transaction made by `genTransaction()` keep the limits of the object that made them, also when you pass them to another object.
+
+```alias
+let w = wo({ url, db, cl, fdModels, connectTimeoutMs: 10000, queryTimeoutMs: 60000 })
+```
+
+**After a timeout: may I send it again?** Look at the error first.
+
+| Error | Was the statement carried out? | What to do |
+|---|---|---|
+| `err.code` is `'TIMEOUT'`, message `connection timeout` or `pool timeout` | no, it was never sent | call again |
+| `err.code` is `'TIMEOUT'`, message `query timeout` or `commit timeout` | **unknown**: the server may have done it, or may still do it | look at the data before you repeat a write; see the list below |
+| `err.code` is not set, and `err.parent.code` is `'ETIMEOUT'` (mssql) or `'57014'` (postgres) | no, it was cancelled, or rolled back as a whole | call again |
+
+- `save` and `del` report a row that timed out as `ok: 0`, with the message in `err` and without a code: `query timeout` means unknown, the text of the driver means not carried out. The other rows are processed as usual.
+- When `save` or `del` cannot connect again, or when the connection of a transaction of yours was cut, the whole call rejects. Without a transaction, the rows handled before stay written.
+- Sending an unknown write again: `insert` with the same primary keys skips the rows that are there, `insertBulk` rejects with a key conflict when they are there, `save` writes the same values once more, and `del` does no harm. `delAll` also deletes matching rows that were added in between.
+- On mssql most writes that time out are reported as unknown, because the driver gives the same error for a statement that was cancelled and for one that finished just before the cancellation arrived. `insert` of several rows and `insertBulk` run in a transaction that is rolled back, so there the outcome is known and you get the error of the driver.
+- `insert` of several rows on `postgres` does not run in a transaction: the rows before the one that failed stay written.
+- A transaction of yours stays usable after a statement was cancelled on mssql. On postgres every later statement in it fails until you roll it back. When the connection was cut, every later statement in it rejects at once with the same error.
+
+What limits each wait, and what you get:
+
+| Wait | mssql | postgres | sqlite | mysql, mariadb |
+|---|---|---|---|---|
+| connecting, login included | `opt.connectTimeoutMs`, then the connection is cut: `connection timeout` | the same | none: the file is opened directly | `opt.connectTimeoutMs`, passed to the driver as `connectTimeout`; error of the driver (not tested with the driver) |
+| a free connection of the pool | 60 seconds, or `opt.connectTimeoutMs` plus 5 seconds when that is longer: `pool timeout` | the same | no pool | the same (not tested with the driver) |
+| one statement | at `opt.queryTimeoutMs` the driver cancels it: the error of the driver for a read, `query timeout` for a write. The connection stays in use | at `opt.queryTimeoutMs` the server cancels it (`statement_timeout`): `57014`. The connection stays in use | about 6 seconds per statement while another connection locks the file, then `SQLITE_BUSY: database is locked`. No limit for a statement that is running | **no limit** |
+| `BEGIN` of a transaction | as a read | as one statement | as one statement | **no limit** |
+| `COMMIT` | at `opt.queryTimeoutMs`: `commit timeout` | as one statement | as one statement | **no limit** |
+| the answer to a cancellation | 5 seconds more, then the connection is cut: `query timeout`, or `commit timeout` for `COMMIT` | the same | does not apply | does not apply |
+| closing a connection | none: it is cut directly | 5 seconds, then it is cut. The result of the call does not change; one `sequelize close failed` diagnostic | none: the file is closed directly | the driver (not tested) |
+
+- The limit is per statement, so a call that sends several can take longer. While a table or an sqlite file stays locked, `save` and `del` wait again for each row, because the lock may be released before the next one (measured on sqlite: 3 rows, 19 seconds, each `ok: 0`). With `opt.useStable: true` the other calls of the process wait behind it.
+- When a server stops answering, the rest of the call does not wait for each row again: connecting fails, and the call rejects.
+- `instance.close()` waits for a transaction of yours that you have neither committed nor rolled back, without a limit.
+- `genModelsByDB` does not use the two options, because `w-auto-sequelize` makes that connection. The limits of the driver apply: on mssql 15 seconds for connecting and 15 seconds for each statement, on postgres none.
+- On postgres behind PgBouncer, add `statement_timeout` to its `ignore_startup_parameters`, otherwise it refuses the connection (from its documentation, not tested).
+
+mssql was tested with a real SQL Server 2022 and with a server that stops answering while connecting, at login, during a statement and during a cancellation. The drivers of `postgres`, `mysql` and `mariadb` are not installed with this package: `postgres` was tested with a stand-in for the driver and once with `pg` 8.23 and PostgreSQL 17, and for `mysql` and `mariadb` only the value passed to the driver was tested.
 
 ### Diagnostic output: `opt.logDetail`, `opt.funLog` and `opt.logging`
 
@@ -2836,6 +2872,39 @@ There is no transition period and no option for the old behavior.
 | `sqlite3` in `package.json` | in `dependencies`: when its install script failed, the whole `npm install` failed | in `optionalDependencies`: npm leaves it out and goes on; only `sqlite` needs it, and then rejects with `Please install sqlite3 package manually` | do not install with `--omit=optional` when you use `sqlite` |
 
 What did **not** change: `select` and `delAll` of this package never set `dateNoTz`, so they reject a date string without a time zone as before; `dateNoTz: 'floating'`; a `VIRTUAL` field and a JSON column whose `Blob` has a `toJSON` function of its own.
+
+### Breaking changes: waiting limits, and model files written again by `genModelsByDB` (versions after 1.1.110)
+
+There is no transition period. The names, the arguments and the results of the functions are unchanged, and nothing changes for a call that does not reach a limit. `sqlite` keeps its waiting limits.
+
+**Waiting limits.** The two new options and the whole table are in [Waiting limits](#waiting-limits).
+
+| What | Before | Now | What to do |
+|---|---|---|---|
+| mssql, one statement | at most 15 seconds | at most 5 minutes. A statement that waits for a lock waits as long, and with `opt.useStable: true` the other calls of the process wait behind it | `queryTimeoutMs: 15000` gives the former limit |
+| mssql, connecting | at most 15 seconds | at most 30 seconds | `connectTimeoutMs: 15000` gives the former limit |
+| postgres, connecting | no limit from this package | at most 30 seconds | set `connectTimeoutMs` when you need longer |
+| postgres, one statement | no limit from this package | at most 5 minutes. The connection sends `statement_timeout`, which replaces a limit set on the role or the database | move such a limit to `queryTimeoutMs`. Behind PgBouncer, add `statement_timeout` to its `ignore_startup_parameters` |
+| mysql and mariadb, connecting | the default of the driver | 30 seconds are passed to the driver as `connectTimeout` | set `connectTimeoutMs` |
+| the error when connecting takes too long | the error of the driver, for example `Failed to connect to <host>:<port> in 15000ms` | `connection timeout` with `err.code` `'TIMEOUT'`, without `err.parent.code` | compare `err.code` |
+| the error when no connection of the pool becomes free | `Operation timeout` | `pool timeout` with `err.code` `'TIMEOUT'` | compare `err.code` |
+| mssql, the error of a write that takes too long | `Timeout: Request failed to complete in 15000ms`, `err.parent.code` `'ETIMEOUT'` | `query timeout` with `err.code` `'TIMEOUT'`, and `commit timeout` for `COMMIT`: the write may have been carried out. `insert` of several rows and `insertBulk` give the error of the driver as before once they are rolled back | look at the data before you send the write again |
+| `createStorage()` that takes too long | rejected with the text `can not create table: <cl>` | rejects with the error of the timeout | expect an `Error` as well as the text |
+
+**Model files.** Run `genModelsByDB` again to get these changes; a model file you already have works as before. They come from `w-auto-sequelize` 1.0.133, whose README lists all of them. What you can see in this package:
+
+| Column | Before | Now | What to do |
+|---|---|---|---|
+| a default value that is a function or an expression, such as `lower('ABC')` or `(1 + 2)` | a row written without the column got the text of the expression in a text column, and was refused in a column of another type | the row gets the value the database computes | look for rows that hold such a text and correct them |
+| a generated column of sqlite | not in the model file, so `select` did not return it | `select` returns it, and it can be used in a condition. `insert`, `insertBulk` and `save` leave out a value you give for it, so a row you have read can be changed and saved again | none |
+| `money` and `smallmoney` of sqlite and mssql | the name of the type | `DECIMAL(19, 4)` and `DECIMAL(10, 4)`. Stored and returned as before; a condition has to be a number, or a text that is one | none |
+| `smalldatetime` of mssql | the name of the type; a text such as `'2026-01-02 03:04:00'` could be written | `DATE`, as for `datetime`. `sequelize` 6 sends a date with its offset, which SQL Server refuses for these two types: `Conversion failed when converting character string to smalldatetime data type.` Reading is not affected | when you write such a column, put `type: 'SMALLDATETIME'` back into the model file |
+| an array of postgres | the text form `'{1,2}'` was accepted by a write and by a condition | give an array: `[1, 2]`. The text form rejects with `values.map is not a function`, and a condition on the column is not possible | give arrays |
+| `bit(1)` of postgres | a condition was refused | write and compare the text `'1'` or `'0'`; `true` and `false` are refused, as before | none |
+| a type of postgres made by a user that is not an enum | the model file could not be loaded | it is loaded. Values are texts, such as `'(1,x)'` | none |
+| a foreign key of more than one column on postgres | only the first column had `references` | every column has it | none |
+
+A computed column of mssql and a generated column of postgres are in the model file, as before, and a write that holds a value for them is refused by the database. Leave the column out of the row.
 
 ## Documentation
 To view documentation or get support, visit [docs](https://yuda-lyu.github.io/w-orm-reladb/WOrm.html).
