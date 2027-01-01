@@ -41,12 +41,21 @@
 
 ## R45 model 檔載入失敗之訊息、改寫後之重新載入(2026-12-29,kb1774;第 1698 項)
 
-- **狀態**:已套(晚於 1.1.108;R45-4 晚於 1.1.109)。
-- **規則**(編號同測試之 R45-1 至 R45-4):
+- **狀態**:已套(晚於 1.1.108;R45-4 晚於 1.1.109;R45-5 晚於 1.1.111)。
+- **規則**(編號同測試之 R45-1 至 R45-5):
   1. **檔案存在而載入失敗**(語法錯誤、定義函數拋錯、不合法之 JSON):訊息為 `can not import model: <cl>, failed to load <cl>.<類型>`,不叫使用端去產生 model,不含路徑與原錯誤文字;原錯誤只進診斷輸出(`can not import model`,R17)。
   2. **檔案不存在者訊息不變**(連線、同步失敗者見 4.)。區別由 `importModels` 之 `opt.onLoadErr` 告知:載入失敗且該路徑為檔案時,於 reject 之前呼叫;未給者(w-orm-mdb)行為不變。
   3. **同一行程內改寫 model 檔者,其後之操作用新定義**:`requireModel` 比對檔案內容與上次載入成功時所記者,不同即清除該檔之模組快取而重新載入,相同者沿用而不重複執行檔案;`json` 本即每次讀取,兩者一致。model 檔再以 `require` 載入之其他檔不追蹤(README 載明)。
   4. **model 已載入而建表失敗**(無法連線、無法開啟資料庫檔、資料庫拒絕該語句;2026-12-31):`createStorage` 之訊息為 `can not create table: <cl>`,診斷標籤為 `can not create table`,原錯誤只進診斷輸出(逾時者除外,交出該錯誤,R49);不叫使用端去產生已有之檔。區別由 `importModels` 之 `opt.onSyncErr` 告知,於 reject 之前呼叫;未給者行為不變。
+  5. **`importModels` 讀取檔案失敗者以固定訊息 reject,不含路徑與檔案內容,由 `code` 分辨**(2027-01-01;首列兩種格式皆同,其餘兩列只屬 `json`):
+
+     | 情形 | 訊息 | `code` |
+     |---|---|---|
+     | 不存在、讀不到(含為資料夾) | `can not read model file` | 系統錯誤碼(`ENOENT`、`EISDIR`、`EBUSY` 等;讀檔用 wsemi `fsReadText`) |
+     | 不是 JSON5 | `invalid model file: must be a valid JSON5 text` | `E_MODEL_PARSE` |
+     | 是 JSON5 而無法定義為 model(`null`、欄位為 `null`、型別不存在、sequelize 拒絕) | `invalid model file: can not define a model from its content` | `E_MODEL_DEFINE` |
+
+     原錯誤置於不可列舉之 `cause`,只供診斷輸出。是 JSON5 而不是物件,或缺 `table`、`fields` 者,由 sequelize 決定接受與否,本套件不另檢核。`js` 格式之檔自身拋出之錯誤(語法錯誤、定義函數拋錯、其再 `require` 之檔不存在)原樣交出(w-orm-mdb 之呼叫端以其分辨成因)。盤點:`git grep -n -e runStep -e fsReadText -- src/importModels.mjs`(匯入 1、定義 1、讀檔 1、`runStep` 呼叫 2)。
 - **相容**:`requireModel(fn, sequelize, DataTypes)` 之簽章與路徑、`importModels` 之引數不變(w-orm-mdb 深層引用)。
 - **測試**:`test/api-modelload.test.mjs`。
 

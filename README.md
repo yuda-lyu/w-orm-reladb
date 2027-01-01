@@ -2906,5 +2906,21 @@ There is no transition period. The names, the arguments and the results of the f
 
 A computed column of mssql and a generated column of postgres are in the model file, as before, and a write that holds a value for them is refused by the database. Leave the column out of the row.
 
+### Breaking changes: errors of a model file in `src/importModels.mjs` (versions after 1.1.111)
+
+This concerns only a program that imports `src/importModels.mjs` itself. The functions of this package reject with the same texts as before, and a model file that can be loaded gives the same model.
+
+When the file cannot be used, the promise rejects with a fixed message that holds neither the path nor a part of the file. Compare `err.code`, not the message. The original error is in `err.cause`, which is not enumerable; do not show it to a user.
+
+| The model file | Message | `err.code` | Before |
+|---|---|---|---|
+| (`js` and `json`) does not exist, or cannot be read | `can not read model file` | the code of the system, such as `'ENOENT'`, `'EISDIR'`, `'EBUSY'` | `json`: the error of the system, with the same code. `js`: the error of `require`, with the code `'MODULE_NOT_FOUND'` or the code of the system |
+| (`json`) is not a JSON5 text | `invalid model file: must be a valid JSON5 text` | `'E_MODEL_PARSE'` | the `SyntaxError` of `json5` |
+| (`json`) is a JSON5 text from which no model can be defined, for example `null`, a column that is `null`, a type that does not exist | `invalid model file: can not define a model from its content` | `'E_MODEL_DEFINE'` | a `TypeError`, or the error of `sequelize` |
+
+An error that a `js` model file throws itself, such as a syntax error or a module that it requires and that is missing, is passed on unchanged, as before.
+
+In the diagnostic output for such a file (see `opt.funLog`), `errType` is `'Error'` in the last two rows, where it was `'SyntaxError'` or `'TypeError'`.
+
 ## Documentation
 To view documentation or get support, visit [docs](https://yuda-lyu.github.io/w-orm-reladb/WOrm.html).

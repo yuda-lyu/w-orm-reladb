@@ -1,8 +1,11 @@
 import fs from 'fs'
 import path from 'path'
+import util from 'util'
 import { execFile } from 'child_process'
 import assert from 'assert/strict'
+import Sequelize from 'sequelize'
 import wo from '../src/WOrmReladb.mjs'
+import importModels from '../src/importModels.mjs'
 import requireModel from '../src/requireModel.js'
 import _genModelsByTabs from '../src/genModelsByTabs.mjs'
 import { mkRevoked } from './tools/hostile.mjs'
@@ -14,6 +17,7 @@ import { mkRevoked } from './tools/hostile.mjs'
 //  R45-2 model檔不存在者訊息不變
 //  R45-4 model已載入而無法連線或資料庫拒絕建表者, createStorage之訊息為can not create table: <cl>, 原錯誤只進診斷輸出(標籤同此): 檔案已有, 不叫使用端去產生
 //  R45-3 同一行程內改寫model檔者, 其後之操作用新定義; 內容不變者只執行一次; js與json行為相同
+//  R45-5 importModels於檔案不存在、讀不到(兩種格式), 與json格式之檔不是JSON5、無法定義為model者, reject之訊息為固定詞彙而不含路徑與檔案內容, 以code分辨; 原錯誤只於不可列舉之cause, 並進診斷輸出之細節
 //  R46-1 opt.fdModels於建構時解析為絕對路徑, 其後變更工作目錄不影響; genModelsByDB之輸出夾於呼叫當下解析
 //  R46-2 genModelsByTabs之fd給了而不是有內容之字串者拒絕, 先於建立資料夾; 未給者為預設
 
@@ -85,6 +89,135 @@ describe('model檔之載入與路徑(R45、R46)', function() {
             fs.mkdirSync(path.join(fd, 'isdir.js'))
             assert.deepEqual(await settle(mk('isdir').w.select()), old('isdir'))
             assert.deepEqual(await settle(mk('../x').w.select()), old('../x'))
+        })
+
+    })
+
+
+    describe('importModels讀取檔案失敗(R45-5)', function() {
+
+        let MSG_READ = 'can not read model file'
+        let MSG_PARSE = 'invalid model file: must be a valid JSON5 text'
+        let MSG_DEFINE = 'invalid model file: can not define a model from its content'
+        let load = async (cl, type = 'json') => {
+            let sq = new Sequelize({ dialect: 'sqlite', storage: ':memory:', logging: false })
+            let n = 0
+            try {
+                return { ms: await importModels(fd, sq, cl, { type, onLoadErr: () => n++ }), n }
+            }
+            catch (err) {
+                return { err, n }
+            }
+            finally {
+                await sq.close()
+            }
+        }
+        //chk, 訊息、代碼、可列舉之鍵逐一核對; 可見之文字(訊息、堆疊)不含路徑與檔案內容; 原錯誤於不可列舉之cause
+        let chk = ({ err, n }, msg, code, nLoadErr, reCause) => {
+            assert.ok(err instanceof Error)
+            assert.deepEqual([err.message, err.code, Object.keys(err), n], [msg, code, ['code'], nLoadErr])
+            let s = `${err.message} ${err.stack.split('\n')[0]} ${JSON.stringify(err)}`
+            assert.ok(!s.includes(path.basename(fd)) && !/SECRET|§/.test(s), s)
+            assert.match(String(err.cause), reCause)
+        }
+
+        it('檔案不存在、為資料夾: 代碼為系統錯誤碼', async function() {
+            fs.mkdirSync(path.join(fd, 'jdir.json'))
+            chk(await load('jabsent'), MSG_READ, 'ENOENT', 0, /ENOENT/)
+            chk(await load('jdir'), MSG_READ, 'EISDIR', 0, /EISDIR/)
+        })
+
+        it('js格式之檔案不存在、為資料夾、讀取被拒: 訊息與代碼同json格式', async function() {
+            fs.mkdirSync(path.join(fd, 'sdir.js'))
+            chk(await load('sabsent', 'js'), MSG_READ, 'ENOENT', 0, /Cannot find module/)
+            chk(await load('sdir', 'js'), MSG_READ, 'EISDIR', 0, /Cannot find module/)
+            fs.writeFileSync(path.join(fd, 'sdeny.js'), jsModel('sdeny', []), 'utf8')
+            let ori = fs.readFileSync
+            fs.readFileSync = (fp, ...a) => {
+                if (String(fp).endsWith('sdeny.js')) {
+                    throw Object.assign(new Error(`EBUSY: resource busy or locked, open '${fp}'`), { code: 'EBUSY' })
+                }
+                return ori(fp, ...a)
+            }
+            try {
+                chk(await load('sdeny', 'js'), MSG_READ, 'EBUSY', 1, /EBUSY/)
+            }
+            finally {
+                fs.readFileSync = ori
+            }
+        })
+
+        it('js格式之檔案自身拋出之錯誤原樣交出, 含其再載入之檔不存在、載入後被刪除而定義時拋錯', async function() {
+            fs.writeFileSync(path.join(fd, 'sreq.js'), 'require(\'./none\')\n', 'utf8')
+            let r = await load('sreq', 'js')
+            assert.deepEqual([r.err.code, r.n, /Cannot find module '\.\/none'/.test(r.err.message)], ['MODULE_NOT_FOUND', 1, true])
+            let k = 0
+            globalThis.__sgone = () => {
+                k++
+                if (k > 1) {
+                    throw new Error('mine')
+                }
+            }
+            try {
+                fs.writeFileSync(path.join(fd, 'sgone.js'), `${jsModel('sgone', []).replace('return', 'globalThis.__sgone()\n    return')}`, 'utf8')
+                assert.deepEqual(Object.keys((await load('sgone', 'js')).ms), ['sgone'])
+                fs.unlinkSync(path.join(fd, 'sgone.js'))
+                let { err, n } = await load('sgone', 'js')
+                assert.deepEqual([err.message, err.code, n], ['mine', undefined, 0])
+            }
+            finally {
+                delete globalThis.__sgone
+            }
+        })
+
+        it('檔案存在而讀取被拒: 代碼為系統錯誤碼', async function() {
+            fs.writeFileSync(path.join(fd, 'jdeny.json'), jsonModel('jdeny', []), 'utf8')
+            let ori = fs.readFileSync
+            fs.readFileSync = (fp, ...a) => {
+                if (String(fp).endsWith('jdeny.json')) {
+                    throw Object.assign(new Error(`EBUSY: resource busy or locked, open '${fp}'`), { code: 'EBUSY' })
+                }
+                return ori(fp, ...a)
+            }
+            try {
+                chk(await load('jdeny'), MSG_READ, 'EBUSY', 1, /EBUSY/)
+            }
+            finally {
+                fs.readFileSync = ori
+            }
+        })
+
+        for (let [k, [t, content, msg, code, reCause]] of [
+            ['無效字元', '{ table: \'SECRET\', §SECRET: 1 }', MSG_PARSE, 'E_MODEL_PARSE', /invalid character '§' at 1:20/],
+            ['內容不完整', '{ table: \'SECRET\', ', MSG_PARSE, 'E_MODEL_PARSE', /invalid end of input/],
+            ['空檔', '', MSG_PARSE, 'E_MODEL_PARSE', /invalid end of input/],
+            ['內容為null', 'null', MSG_DEFINE, 'E_MODEL_DEFINE', /TypeError/],
+            ['欄位為null', '{ table: \'SECRET\', fields: { SECRET: null } }', MSG_DEFINE, 'E_MODEL_DEFINE', /TypeError/],
+            ['型別不存在', '{ table: \'SECRET\', fields: { SECRET: { type: \'DataTypes.SECRET\' } } }', MSG_DEFINE, 'E_MODEL_DEFINE', /TypeError/],
+            ['sequelize拒絕定義', '{ table: \'SECRET\', fields: { id: { type: \'DataTypes.STRING\', primaryKey: true }, SECRET: { type: \'DataTypes.INTEGER\', autoIncrement: true }, SECRET2: { type: \'DataTypes.INTEGER\', autoIncrement: true } } }', MSG_DEFINE, 'E_MODEL_DEFINE', /Error/],
+        ].entries()) {
+            it(`${t}: 代碼為${code}`, async function() {
+                let cl = `jbad${k}`
+                fs.writeFileSync(path.join(fd, `${cl}.json`), content, 'utf8')
+                chk(await load(cl), msg, code, 1, reCause)
+
+                //原錯誤進診斷輸出之細節
+                let { w, logs } = mk(cl, { modelType: 'json' })
+                assert.deepEqual(await settle(w.select()), { err: `can not import model: ${cl}, failed to load ${cl}.json` })
+                assert.match(util.inspect(logs.find((v) => v[0] === 'can not import model')[2]), reCause)
+            })
+        }
+
+        it('有效之檔照常匯入, 檔首有BOM者亦然; js格式之定義函數拋出者原樣交出', async function() {
+            fs.writeFileSync(path.join(fd, 'jok.json'), jsonModel('jok', ['a']), 'utf8')
+            fs.writeFileSync(path.join(fd, 'jbom.json'), `\uFEFF${jsonModel('jbom', ['a'])}`, 'utf8')
+            for (let cl of ['jok', 'jbom']) {
+                let { ms, n } = await load(cl)
+                assert.deepEqual([Object.keys(ms), Object.keys(ms[cl].rawAttributes).slice(0, 2), ms[cl].primaryKeyAttributes, n], [[cl], ['id', 'a'], ['id'], 0])
+            }
+            fs.writeFileSync(path.join(fd, 'jthrow.js'), 'module.exports = function() {\n    throw new Error(\'mine\')\n}\n', 'utf8')
+            let { err, n } = await load('jthrow', 'js')
+            assert.deepEqual([err.message, err.code, n], ['mine', undefined, 1])
         })
 
     })

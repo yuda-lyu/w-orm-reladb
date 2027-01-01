@@ -2,7 +2,7 @@
 
 本檔記當前已開發功能之最新狀態(各功能做到哪裡、對應之規則帳本條目與測試檔、已知缺口與待辦、最近一次驗證或發布之版本),只記現況、不寫過程(過程見 `sgud/exp/experience.md`)。藍圖(規則)見 `sgud/rule/rulebook.md` 之索引與其分冊。
 
-- 套件版本:`package.json` 1.1.110;README 末節〈Breaking changes〉「versions after 1.1.110」所列者(2027-01-01)晚於該版(發布由使用者負責)。依賴 `wsemi` `^1.9.135`、`w-auto-sequelize` `^1.0.133`、`tedious` `^20.6.0`(要求 Node >= 22)、`sqlite3` `^6.0.1`(選用依賴,R48)、`json5` `^2.2.3`、devDependency `w-package-tools` `^1.1.50`。本套件不直接 `import dayjs`(dist 內嵌之 dayjs 由 wsemi 帶入)。
+- 套件版本:`package.json` 1.1.111;README 末節〈Breaking changes〉「versions after 1.1.111」所列者(2027-01-01)晚於該版(發布由使用者負責)。依賴 `wsemi` `^1.9.135`、`w-auto-sequelize` `^1.0.133`、`tedious` `^20.6.0`(要求 Node >= 22)、`sqlite3` `^6.0.1`(選用依賴,R48)、`json5` `^2.2.3`、devDependency `w-package-tools` `^1.1.50`。本套件不直接 `import dayjs`(dist 內嵌之 dayjs 由 wsemi 帶入)。
 - 本檔於 2026-10-28(reladb-run01)首次建立;更早之功能現況請以 `sgud/rule/rulebook.md` 之 R1–R16 與〈破壞性變更紀錄〉為準。
 
 ## 功能現況
@@ -38,6 +38,7 @@
 | **實例於初始化成功後才列入開啟中者,`genTransaction()` 用最近一次成功者;`src/chkFileName.mjs` 供 w-orm-mdb 取用** | R43 之 2.、R40 | `api-callsnap`、`unit-chkfilename` | 完成(2026-12-31;晚於 1.1.109) |
 | **每次 `init()`、`createStorage()` 與各函數自行初始化者各自持有實例,逐實例判定已關閉,`close()` 可重複呼叫;`createStorage()` 於 `useStable` 時進佇列** | R43、R47、R36、R40 | `api-callsnap`、`api-connfail` | 完成(2026-12-29;晚於 1.1.108);加密 sqlite 同 R36 只以替代驅動驗 |
 | **model 檔存在而載入失敗者另有固定訊息;改寫後之內容於下次操作生效;`fdModels` 於建構時解析為絕對路徑;`genModelsByTabs` 之 `fd` 給了而無效者拒絕;model 已載入而建表失敗者為 `can not create table: <cl>`;`sqlite3` 為選用依賴** | R45、R46、R48 | `api-modelload`、`unit-storeopt`、`api-init` | 完成(2026-12-29;晚於 1.1.108);model 檔再 `require` 之其他檔不追蹤 |
+| **`importModels` 讀取檔案失敗者以固定訊息 reject,由 `code` 分辨不存在或讀不到(兩種格式)、不是 JSON5、無法定義為 model(`json`)** | R45-5 | `api-modelload` | 完成(2027-01-01;晚於 1.1.111);`js` 格式之檔自身拋出之錯誤原樣交出 |
 | **`save` 對文字欄之數字只於存成文字必相同之範圍判為內容相同;sqlite 與 postgres 之裸 `DECIMAL` 不限制小數位(postgres 為 2026-12-31;晚於 1.1.109);未加密 sqlite 之 `opt.url` 不解析帳密段** | R38、R4、R36 | `unit-samestored`、`unit-cvfind`、`api-decimal`、`unit-urlcred` | 完成(2026-12-29;晚於 1.1.108) |
 | **等待資料庫之各步皆有上限:`opt.connectTimeoutMs`(30 秒)、`opt.queryTimeoutMs`(每句,5 分鐘);逾時之錯誤分得出結果不明(`code: 'TIMEOUT'`)與確定未生效(驅動或資料庫之原錯誤)** | R49 | `unit-timeout`、`api-timeout`、`api-timeout-real`(經 `api-mssql`);工具 `test/tools/stubDrivers.mjs`、`timeoutScenario.mjs`、`fakeTds.mjs` | 完成(2027-01-01;晚於 1.1.110)。sqlite 不適用;mysql、mariadb 只傳連線之上限,未實測;postgres 之真資料庫只一次性實測;`genModelsByDB` 傳不進去(回饋 #63) |
 | **sqlite 之生成欄:`insert`、`insertBulk`、`save` 略去數據所帶之值** | R50 | `api-gencols` | 完成(2027-01-01;晚於 1.1.110) |
@@ -76,6 +77,7 @@
 
 ## 最近一次驗證
 
+- 2027-01-01 `json` 格式 model 檔之失敗訊息(gt2142;R45-5;Node 26.15.1、wsemi 1.9.135;晚於 1.1.111):`npm test` 全套 **13,440 passing、1,280 pending、0 failing**,於 `src`、`test` 定稿之後執行。改前之 `importModels` 搭現行測試 9 案轉紅,逐項改回 4 項皆轉紅;變異檢查(改動行 39 項)全殺;20 種檔案(存在與否、內容、兩種格式)新舊對拍,可載入者、`js` 格式與名稱不可用者 11 種之結果相同。
 - 2027-01-01 各等待之上限、sqlite 之生成欄(rt1554;R49、R50;Node 26.15.1、sequelize 6.37.8、sqlite3 6.0.1、tedious 20.6.0、wsemi 1.9.135、w-auto-sequelize 1.0.133;SQL Server 2022 容器;晚於 1.1.110):`npm test` 全套 **13430 passing/0 failing/1280 pending**,於 `src`、`test` 定稿之後執行。
 - 同輪之修前紅(改前 `src` 搭現行測試):`unit-timeout` 47 案中 39 紅、`api-gencols` 10 案中 8 紅、`api-timeout` 6 案中 5 紅、`api-timeout-real` 6 案中 4 紅,其餘為前後皆綠之對照。改動逐一改回 32 項,全數有案轉紅(其中 4 項於補案或縮短時限後)。變異檢查(改動行全數 373 項):殺 356,其餘 17 項中 7 項補案或以較完整之測試重跑後轉被殺,10 項等價。
 - 全套之外:真 `pg` 8.23.1 與 PostgreSQL 17 一次性實測(每句逾時、交易內逾時、連線不回應、取消不回應、模型檔各欄型);改後之 `dist` 對不回應之伺服器五種情境與 `src` 結果相同。

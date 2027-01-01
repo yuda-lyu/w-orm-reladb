@@ -156,3 +156,14 @@
 | 上述模型檔之 sqlite 生成欄(R50) | 不在模型檔內 → `select` 回傳;寫入時略去所給之值 |
 
 不變:公開函數之名稱、引數與回傳形狀,事件之名稱與引數,未逾時之一切結果,sqlite 之等待。
+
+## 破壞性變更紀錄(2027-01-01,gt2142;適用於 1.1.111 之後之版本;R45 補充)
+
+| 項目 | 改前 → 改後 |
+|---|---|
+| `importModels` 之檔案不存在、讀不到(R45-5) | `json`:系統之錯誤;`js`:`require` 之錯誤(不存在者 `code` 為 `MODULE_NOT_FOUND`) → `can not read model file`,`code` 為系統錯誤碼 |
+| `importModels` 之 `json` 檔不是 JSON5(R45-5) | json5 之 `SyntaxError` → `invalid model file: must be a valid JSON5 text`,`code` 為 `E_MODEL_PARSE` |
+| `importModels` 之 `json` 檔無法定義為 model(R45-5) | `TypeError` 或 sequelize 之錯誤 → `invalid model file: can not define a model from its content`,`code` 為 `E_MODEL_DEFINE` |
+| 上列後兩項之診斷摘要 | `errType` 為 `SyntaxError`、`TypeError` 等 → `Error` |
+
+不變:公開函數之訊息與回傳,可載入之檔所得之 model,`js` 格式之檔自身拋出之錯誤。

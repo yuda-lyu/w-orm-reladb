@@ -1,4 +1,3 @@
-import fs from 'fs'
 import path from 'path'
 import JSON5 from 'json5'
 import each from 'lodash-es/each.js'
@@ -9,6 +8,7 @@ import isestr from 'wsemi/src/isestr.mjs'
 import isobj from 'wsemi/src/isobj.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
 import fsIsFile from 'wsemi/src/fsIsFile.mjs'
+import fsReadText from 'wsemi/src/fsReadText.mjs'
 import setOwnKey from 'wsemi/src/setOwnKey.mjs'
 import requireModel from './requireModel.js'
 import isModelFileName from './isModelFileName.mjs'
@@ -17,6 +17,10 @@ import { ownErr } from './ownErr.mjs'
 
 //MSG_NAME, 資料表名稱不可作為檔名(含路徑分隔字元、為.或..、含NUL、孤立代理字元等)之固定詞彙(第1204項RD3; 不回顯名稱): 此時不解析路徑、不載入任何檔案
 const MSG_NAME = 'invalid model name: not usable as a file name, no model file loaded'
+
+
+//MSG_READ, 檔案不存在或讀不到之固定訊息, js與json格式相同
+const MSG_READ = 'can not read model file'
 
 
 //匯入資料表設定檔(models)
@@ -88,6 +92,14 @@ function readJsModel(fn, sequelize, pk) {
     try {
         return requireModel(fn, sequelize, sequelize.constructor.DataTypes)
     }
+    catch (err) {
+        //檔案不存在或讀不到者之原訊息含完整路徑, 改拋固定訊息, 代碼同json格式; 檔案自身拋出者(含其再require之檔不存在)原樣交出
+        let r = fsReadText(fn)
+        if (r.error && (err?.code === 'MODULE_NOT_FOUND' || err?.code === r.error.code)) {
+            throw Object.assign(new Error(MSG_READ, { cause: err }), { code: r.error.code })
+        }
+        throw err
+    }
     finally {
         delete sequelize.define
     }
@@ -95,25 +107,50 @@ function readJsModel(fn, sequelize, pk) {
 
 
 /**
+ * 執行讀取json格式model之一步，失敗時改拋固定訊息
+ * 註: 原錯誤之訊息可能含檔案內容(JSON5之無效字元、sequelize所指之表名與欄名), 故只置於cause(不可列舉), 供診斷輸出
+ *
+ * @ignore
+ */
+function runStep(fun, msg, code) {
+    try {
+        return fun()
+    }
+    catch (err) {
+        throw Object.assign(new Error(msg, { cause: err }), { code })
+    }
+}
+
+
+/**
  * 讀取json格式之model
+ * 註: 失敗者一律拋固定訊息, 不含路徑與檔案內容, 以code分辨: 檔案不存在或讀不到為系統錯誤碼(如ENOENT、EISDIR、EACCES), 不是JSON5為E_MODEL_PARSE, 無法定義為model為E_MODEL_DEFINE
  *
  * @ignore
  */
 function readJsonModel(fn, sequelize, pk) {
 
+    //j
+    let r = fsReadText(fn)
+    if (r.error) {
+        throw Object.assign(new Error(MSG_READ, { cause: r.cause }), { code: r.error.code })
+    }
+    let j = r.success
+
     //s
-    let j = fs.readFileSync(fn, 'utf8')
-    let s = JSON5.parse(j)
+    let s = runStep(() => JSON5.parse(j), 'invalid model file: must be a valid JSON5 text', 'E_MODEL_PARSE')
 
-    //抽換DataTypes, 例如將'DataTypes.TEXT'改為DataTypes.TEXT
-    each(s.fields, (v) => {
-        v.type = get(sequelize.constructor, v.type, null)
-    })
+    return runStep(() => {
 
-    //model, 使用define產生model, 定義前於記憶體內補上主鍵欄之主鍵設定
-    let model = sequelize.define(s.table, patchPk(s.fields, pk), s.options)
+        //抽換DataTypes, 例如將'DataTypes.TEXT'改為DataTypes.TEXT
+        each(s.fields, (v) => {
+            v.type = get(sequelize.constructor, v.type, null)
+        })
 
-    return model
+        //model, 使用define產生model, 定義前於記憶體內補上主鍵欄之主鍵設定
+        return sequelize.define(s.table, patchPk(s.fields, pk), s.options)
+
+    }, 'invalid model file: can not define a model from its content', 'E_MODEL_DEFINE')
 }
 
 
@@ -131,7 +168,7 @@ function readJsonModel(fn, sequelize, pk) {
  * @param {String} [opt.pk='id'] 輸入主鍵欄名字串，僅於model完全沒有主鍵設定而有該欄時補為主鍵
  * @param {Function} [opt.onLoadErr] 輸入model檔存在而載入失敗(語法錯誤、定義函數拋錯、不合法之JSON等)時所呼叫之函數，於reject之前呼叫，供呼叫端與檔案不存在、同步失敗者區別
  * @param {Function} [opt.onSyncErr] 輸入model已載入而同步至資料庫失敗(無法連線、資料庫拒絕建表等)時所呼叫之函數，於reject之前呼叫
- * @returns {Promise} 回傳Promise，resolve回傳models物件，reject回傳錯誤訊息
+ * @returns {Promise} 回傳Promise，resolve回傳models物件，reject回傳錯誤物件，檔案不存在或讀不到者，與opt.type為'json'而不是JSON5或無法定義為model者，其訊息為不含路徑與檔案內容之固定詞彙，以code分辨(依序為系統錯誤碼、'E_MODEL_PARSE'、'E_MODEL_DEFINE')，原錯誤於不可列舉之cause；opt.type為'js'而檔案自身拋錯者為該錯誤
  */
 async function importModels(fdModels, sequelize, name, opt = {}) {
 
